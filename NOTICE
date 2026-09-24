@@ -1,0 +1,19 @@
+DBMS para Flutter
+
+Proyecto derivado de Mobile DB Manager, de CoolBanHub y sus colaboradores.
+Procedencia: https://github.com/CoolBanHub/mobile-db-manager
+Licencia original: Apache License, Version 2.0; texto íntegro en LICENSE.
+
+Origen local consultado:
+/home/aryel-rs/Documentos/Github/mobile-db-manager-main/
+Importación: 24 de septiembre de 2026.
+La copia disponible no contiene historial Git verificable; no se atribuye
+esta importación a un identificador de commit concreto.
+
+Esta versión adapta el motor Android y reemplaza la presentación Vue/Capacitor
+por Flutter, añade interfaz y documentación españolas, adaptación móvil/tableta
+y preparación de notificaciones opcionales sin Google Play Services.
+Las modificaciones no implican patrocinio del proyecto original.
+
+Se conservan avisos de licencia y autoría de archivos reutilizados.
+Los componentes de terceros conservan sus respectivas licencias.
