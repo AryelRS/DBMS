@@ -1,0 +1,2 @@
+# Reglas estáticas recomendadas para Flutter.
+include: package:flutter_lints/flutter.yaml
