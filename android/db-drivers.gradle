@@ -1,3 +1,13 @@
+// ASM solo se usa durante la compilación para adaptar el bytecode de pgJDBC.
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath "org.ow2.asm:asm:9.8"
+    }
+}
+
 configurations {
     androidMariaDbDriver {
         canBeConsumed = false
@@ -30,10 +40,64 @@ def androidMariaDbDriverJar = tasks.register('androidMariaDbDriverJar', Zip) {
     reproducibleFileOrder = true
 }
 
-def androidPostgresDriverJar = tasks.register('androidPostgresDriverJar', Zip) {
-    from {
-        configurations.androidPostgresDriver.collect { zipTree(it) }
+// pgJDBC 42.7 llama a closeOnCompletion() (JDBC 4.1) desde PgDatabaseMetaData a
+// través de las interfaces java.sql, que Android no incluye: toda consulta de
+// metadatos terminaba en el dispositivo con «No interface method
+// closeOnCompletion()». Se redirige la llamada al método público de PgStatement,
+// la clase real de esas sentencias, conservando el cierre automático.
+def postgresMetadataClass = 'org/postgresql/jdbc/PgDatabaseMetaData.class'
+def androidPostgresPatchedClasses = tasks.register('androidPostgresPatchedClasses') {
+    def output = layout.buildDirectory.dir('generated/android-compatible-drivers/postgresql-patched')
+    inputs.files(configurations.androidPostgresDriver)
+    outputs.dir(output)
+    doLast {
+        def jar = configurations.androidPostgresDriver.singleFile
+        byte[] original = new java.util.zip.ZipFile(jar).withCloseable { zip ->
+            zip.getInputStream(zip.getEntry(postgresMetadataClass)).bytes
+        }
+        def api = org.objectweb.asm.Opcodes.ASM9
+        def reader = new org.objectweb.asm.ClassReader(original)
+        // Sin reutilizar el pool de constantes: no deben quedar referencias a la interfaz.
+        def writer = new org.objectweb.asm.ClassWriter(0)
+        def patched = [0]
+        reader.accept(new org.objectweb.asm.ClassVisitor(api, writer) {
+            @Override
+            org.objectweb.asm.MethodVisitor visitMethod(
+                    int access, String name, String descriptor, String signature, String[] exceptions) {
+                def delegate = super.visitMethod(access, name, descriptor, signature, exceptions)
+                return new org.objectweb.asm.MethodVisitor(api, delegate) {
+                    @Override
+                    void visitMethodInsn(int opcode, String owner, String method, String desc, boolean isInterface) {
+                        if (opcode == org.objectweb.asm.Opcodes.INVOKEINTERFACE
+                                && method == 'closeOnCompletion' && desc == '()V'
+                                && (owner == 'java/sql/Statement' || owner == 'java/sql/PreparedStatement')) {
+                            super.visitTypeInsn(org.objectweb.asm.Opcodes.CHECKCAST, 'org/postgresql/jdbc/PgStatement')
+                            super.visitMethodInsn(
+                                    org.objectweb.asm.Opcodes.INVOKEVIRTUAL,
+                                    'org/postgresql/jdbc/PgStatement', 'closeOnCompletion', '()V', false)
+                            patched[0]++
+                        } else {
+                            super.visitMethodInsn(opcode, owner, method, desc, isInterface)
+                        }
+                    }
+                }
+            }
+        }, 0)
+        if (patched[0] != 2) {
+            throw new GradleException(
+                    "pgJDBC cambió: se esperaban 2 llamadas a closeOnCompletion en PgDatabaseMetaData y hay ${patched[0]}")
+        }
+        def file = output.get().file(postgresMetadataClass).asFile
+        file.parentFile.mkdirs()
+        file.bytes = writer.toByteArray()
     }
+}
+
+def androidPostgresDriverJar = tasks.register('androidPostgresDriverJar', Zip) {
+    from({ configurations.androidPostgresDriver.collect { zipTree(it) } }) {
+        exclude postgresMetadataClass
+    }
+    from(androidPostgresPatchedClasses)
     exclude 'org/postgresql/util/PGPropertyMaxResultBufferParser.class'
     exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA'
     archiveFileName = 'postgresql-42.7.13-android.jar'
