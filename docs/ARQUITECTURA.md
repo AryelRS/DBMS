@@ -30,7 +30,26 @@ Los almacenes usan Keystore/AES-GCM para contraseñas, claves y cadenas sensible
 
 Preservar TLS y huellas SSH. MongoDB incluye en su URI el enrutamiento y no se combina con los túneles SSH/HTTP del original. Redis Cluster y Sentinel no forman parte de la paridad original. etcd necesita JSON Gateway v3.
 
-Para PostgreSQL, el contrato compartido `sslMode: required` se traduce al valor `sslmode=require` que reconoce pgJDBC. Los modos `verify-ca` y `verify-full` usan `org.postgresql.ssl.DefaultJavaSSLFactory` para el almacén de confianza de la plataforma, evitando depender de un archivo de escritorio `~/.postgresql/root.crt`. `require` cifra sin validar el certificado; `verify-full` añade verificación de identidad del servidor. Esta distinción está cubierta por una prueba que consulta el `SslMode` del controlador real y sigue la [documentación oficial de pgJDBC](https://jdbc.postgresql.org/documentation/ssl/). La conexión TLS efectiva todavía debe probarse en Android con un servidor.
+### Métodos de conexión, TLS y diagnóstico
+
+La conexión se abre desde el dispositivo con pgJDBC 42.7.7 y MariaDB Connector/J 3.5.6, reempaquetados en `android/db-drivers.gradle`. El borrador admite `connectionMode` explícito (`direct`, `ssh`, `proxy`), que `DirectConnectionValidator.normalizeTransport` traduce a `sshEnabled`/`proxyEnabled`; `ssh` puede alcanzar el salto mediante proxy HTTP. El puerto local del túnel lo asigna el sistema (`127.0.0.1:0`).
+
+| Modo de la interfaz | PostgreSQL (pgJDBC) | MySQL/MariaDB (Connector/J 3.x) |
+| --- | --- | --- |
+| `disable` | `sslmode=disable` | `sslMode=disable` y `allowPublicKeyRetrieval=true` |
+| `prefer` | `sslmode=prefer`: TLS si existe, sin verificar | No existe en el controlador; no se ofrece |
+| `require` | `sslmode=require`: cifra sin verificar | `sslMode=trust` |
+| `verify-ca` | Cadena validada con las CA de Android o la CA PEM configurada | Igual, mediante `serverSslCert` |
+| `verify-full` | Además nombre del servidor | Además nombre, con `DirectMariaDbTlsPlugin` |
+
+El contrato anterior se conserva: `ssl=false` equivale a `disable` y `required` a `require`. Redis, MongoDB, etcd y SQL Server mantienen su interruptor TLS y sus tres modos. El valor predeterminado sigue siendo `verify-full`; los modos menos estrictos son una elección explícita y la interfaz explica su riesgo.
+
+- `sslRootCert` (PEM, opcional) sustituye el almacén de Android como única autoridad en `verify-ca`/`verify-full`: `DirectPemSslFactory` para pgJDBC y `serverSslCert` para MariaDB. Es un certificado público y se devuelve en `getConnection`.
+- El verificador de nombres de MariaDB usa `javax.naming.ldap.LdapName`, ausente en Android: con SAN inexistente o distinto terminaba en `NoClassDefFoundError`. `DirectMariaDbTlsPlugin` (registrado en `META-INF/services`) conserva la validación de confianza del controlador y comprueba el nombre con el verificador estándar de Android.
+- Con SSH o proxy el controlador conecta a `127.0.0.1`. En `verify-full`, `DirectTunnelHostnameVerifier` (pgJDBC) y el plugin anterior (MariaDB) verifican el servidor configurado, no el extremo local.
+- `verify-ca`/`verify-full` de PostgreSQL usan `DefaultJavaSSLFactory` cuando no hay CA propia, evitando `~/.postgresql/root.crt`.
+
+`testConnection` ejecuta `DirectConnectionProbe`: resuelve DNS del primer salto, abre una única conexión del controlador y la observa con `DirectTraceSocketFactory` (propiedad `socketFactory` de ambos controladores). No abre sondas adicionales: en MySQL, una conexión interrumpida antes del saludo cuenta para `max_connect_errors`. Devuelve `{ok, message, phase, steps[]}` con fases `config`, `dns`, `ssh`/`proxy`, `tcp`, `tls`, `auth`, `database`, `server`, `protocol`, `driver` o `android`. Tras conectar consulta `pg_stat_ssl` o `Ssl_version/Ssl_cipher` para informar el cifrado real. Registra en logcat con la etiqueta `DBMS-Conexion` sin usuario, contraseña ni cadenas; las trazas completas con mensajes redactados solo se escriben en compilaciones depurables.
 
 ## Presentación adaptable
 

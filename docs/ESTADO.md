@@ -33,6 +33,31 @@ Se reutiliza el motor Android mediante un puente Flutter, conservando almacenami
 - Añadidos `scripts/verificar.sh` y `scripts/verificar_sin_google.sh`; Gradle Wrapper incluido en Git. La firma de distribución requiere variables `DBMS_ANDROID_*`, sin firma de depuración automática.
 - Implementados catálogo, favoritos, búsqueda, formulario, editor SQL con paginación/cancelación, historial, consultas guardadas, exploración por motor y ajustes. La matriz de paridad identifica edición avanzada, SSH y otras herramientas que aún necesitan interfaz.
 
+## Conexión directa en dispositivo (25 de septiembre, tarde)
+
+**Causa raíz.** El formulario creaba conexiones PostgreSQL/MySQL con `ssl=true` y `verify-full` y no ofrecía `disable` explícito ni `prefer`. Los dos servidores de prueba no admiten TLS: `samples.mindsdb.com` responde `N` a `SSLRequest` y el saludo de `relational.fel.cvut.cz` no anuncia `CLIENT_SSL`. DBeaver usa el valor predeterminado del controlador (`prefer`/`PREFERRED`) y cae a texto plano. Además, `db.relational-data.org:3306` no abre TCP ni desde el PC ni desde el teléfono (DNS 35.195.45.191, 80/443/3306 filtrados), y la contraseña entregada es rechazada. La [página oficial del conjunto Sakila](https://relational.fel.cvut.cz/dataset/Sakila) publica otro servidor (`relational.fel.cvut.cz:3306`) y otra contraseña para `guest`; ese servidor es el de la conexión guardada en DBeaver. Los controladores sí funcionan en Android; `DirectErrors` ocultaba «using password: YES» y el puente no registraba la causa.
+
+**Cambios.** Modos TLS explícitos por motor, CA PEM opcional, método de conexión explícito, tiempo de espera editable y prueba por fases con registro `DBMS-Conexion` (detalle en `ARQUITECTURA.md`). Las pruebas en el teléfono revelaron dos defectos adicionales, ya corregidos: MariaDB Connector/J lanza `NoClassDefFoundError: javax/naming/ldap/LdapName` en `verify-full` cuando el SAN falta o no coincide, y con túnel `verify-full` comprobaba `127.0.0.1` en lugar del servidor.
+
+**Dispositivo.** Redmi Note 9S (`curtana_global`), Android 12 / API 31, MIUI `SKQ1.211019.001`, Wi-Fi IPv4 192.168.3.92. MIUI bloquea `adb shell input` sin «Depuración USB (ajustes de seguridad)»; por eso la interfaz se recorre con `integration_test` dentro de la app.
+
+| Destino (desde el teléfono) | Resultado real |
+| --- | --- |
+| PostgreSQL 16.2 `samples.mindsdb.com:5432/demo` | `disable` y `prefer` OK (sin TLS); `require`, `verify-ca`, `verify-full`: el servidor no admite TLS |
+| MariaDB 10.6.27 `relational.fel.cvut.cz:3306/sakila`, clave publicada | `disable` OK; modos con TLS: servidor sin TLS; clave entregada: ERROR AUTH 1045 |
+| `db.relational-data.org:3306` (datos entregados) | DNS OK; ERROR TCP por tiempo agotado (15 s), igual que en el PC |
+| MySQL 8.0.32 Rfam `mysql-rfam-public.ebi.ac.uk:4497` | `require` OK con TLSv1.3; `verify-ca` OK con su CA; `verify-full`: nombre no coincide (certificado sin SAN) |
+| Laboratorio LAN: PostgreSQL 16.15 y MariaDB 11.4 con CA propia | Sin CA: `certificate_unknown` en PostgreSQL; con CA: `verify-ca`/`verify-full` OK; nombre nip.io: error de nombre en `verify-full` |
+| SSH (OpenSSH 9.7) y proxy tinyproxy con autenticación | SSH→PostgreSQL/MariaDB con `verify-full` OK; SSH→demo públicos OK; huella fijada OK/rechazada; clave SSH o proxy errónea: fase `ssh`/`proxy` |
+
+Mediante el formulario real se probó, guardó y consultó PostgreSQL con `prefer` (`version()`, `current_database()`, `current_user`, 10 filas de `demo_data.house_sales`) y MySQL con `Desactivado` (`VERSION()`, `DATABASE()`, `CURRENT_USER()`, `SHOW TABLES`, 10 filas de `actor`). Los registros de las ejecuciones no contienen ninguna de las contraseñas usadas.
+
+Comprobaciones del estado commiteado: `scripts/verificar.sh` aprobó dependencias, formato, `flutter analyze`, 19 pruebas Flutter, APK de depuración y 42 JUnit (10 nuevas de conexión). Su último paso se detuvo porque `rg` no está en el `PATH` del shell no interactivo de esta sesión; la misma auditoría con `grep` sobre `debugRuntimeClasspath` y `releaseRuntimeClasspath` no encontró Firebase ni GMS, e `integration_test` no entra en release. El APK fusiona `META-INF/services/org.mariadb.jdbc.plugin.TlsSocketPlugin` con el plugin propio y el del controlador. La prueba de integración se repitió desde ese estado en el teléfono: 49 intentos, 24 consultas y el recorrido del formulario, sin discrepancias. El formulario commiteado pasa de `ListView` a `Column`: con la lista perezosa, los campos obligatorios fuera de pantalla no se validaban y se podía enviar un borrador vacío.
+
+### Pruebas en dispositivo
+
+`integration_test/conexion_real_test.dart` recibe destinos y credenciales en la cadena JSON `DBMS_PRUEBA` desde un archivo externo al repositorio: `flutter test integration_test/conexion_real_test.dart -d <id> --dart-define-from-file=/ruta/externa/destinos.json`. Formato: `{"destinos":[{"nombre","motor","host","puerto","base","usuario","contrasena","modos":[…],"esperado":{"modo":"ok|dns|tcp|tls|auth|database"},"ca":"PEM","ui":"etiqueta del modo","consultas":[…]}],"tuneles":[{…,"metodo":"ssh|proxy","modo","ssh":{"host","puerto","usuario","contrasena","huella"},"proxyHost","proxyPort","proxyUsuario","proxyContrasena","esperado"}]}`. Sin archivo, las pruebas se omiten. Filtrar registros: `adb logcat -s DBMS-Conexion`.
+
 ## Comprobaciones
 
 Entorno de referencia: Flutter 3.44.8, Dart 3.12.2, Java 17, SDK Android 36 y mínimo API 26. `flutter doctor` comprobado por el coordinador. No hay dispositivo Android ni emulador instalado en esta sesión.
@@ -50,7 +75,7 @@ Entorno de referencia: Flutter 3.44.8, Dart 3.12.2, Java 17, SDK Android 36 y m�
 | Firma del APK de depuración | `apksigner verify` aprobado; certificado Android Debug |
 | Clases del APK | Revisados todos los archivos DEX: sin descriptores Firebase ni Google Play Services |
 | Sintaxis de scripts | `bash -n` aprobado |
-| Servidores y dispositivos reales | No ejecutado: sin dispositivo/emulador ni integración configurada |
+| Servidores y dispositivos reales | No ejecutado en la primera etapa; ver «Conexión directa en dispositivo» |
 
 `scripts/verificar.sh` reúne dependencias, formato, análisis, pruebas Flutter, APK, JUnit y auditoría sin Google. El 25 de septiembre se ejecutó el script completo sobre la entrega integrada y terminó con código 0. La firma Android Debug solo corresponde al APK de desarrollo y no es una firma de distribución.
 
@@ -65,6 +90,7 @@ Las pruebas Flutter cubren catálogo y teclado a 390×844, navegación lateral y
 
 ## Pendientes priorizados
 
+0. Integrar el selector «Método de conexión» con la interfaz SSH/proxy aún sin commit (ver «Trabajo sin commit»). El motor acepta `connectionMode` y está probado en el teléfono; el formulario commiteado solo expone modos TLS, CA, tiempo de espera e informe.
 1. Próxima entrega de interfaz: administrar saltos SSH y claves, importar archivos mediante el selector nativo y seleccionar el salto desde el formulario. Reutilizar los métodos del puente existentes, sin devolver claves a Flutter; añadir pruebas de selección y conservación de credenciales. La integración inicial está terminada; no repetir su creación.
 2. Revisar cada capacidad de `PARIDAD.md` con bases de datos desechables; registrar versión del servidor y dispositivo.
 3. Validar solo lectura, protección de producción, transacciones y cancelación con conexiones reales.
@@ -72,6 +98,10 @@ Las pruebas Flutter cubren catálogo y teclado a 390×844, navegación lateral y
 5. Configurar Pushwoosh/HMS fuera de Git y probar recepción con app activa, en segundo plano y cerrada.
 6. Probar móvil/tableta físicos, teclado, orientación, texto ampliado y retorno.
 7. Preparar firma y distribución cuando el usuario lo solicite; no ejecutar `git push` ni publicar releases sin petición explícita.
+
+## Trabajo sin commit de otra sesión
+
+Al comenzar la sesión de conexión directa había cambios sin commit (exportación de resultados, parámetros SQL, páginas relacionales/NoSQL, administración SSH en `ssh_page.dart` y su formulario). Se conservaron. `connection_form.dart` contiene esos cambios más el selector de método de conexión de esta sesión; `test/connection_ssl_test.dart` incluye la prueba del método proxy, que depende de esa interfaz.
 
 ## Cómo retomar
 
@@ -95,6 +125,8 @@ Los commits locales conservan el detalle de cambios. Esta primera etapa deja una
 
 - `462de7a`: interfaz Flutter adaptable y 14 pruebas de comportamiento.
 - `56dbc28`: configuración Java del editor, añadida desde el entorno del usuario.
+- `5d45bef`: modos TLS explícitos, CA propia, verificación de nombres compatible con Android y prueba de conexión por fases.
+- `11e5c2b`: prueba de integración de conexiones reales en dispositivo.
 
 ## Artefacto comprobado al cierre
 
