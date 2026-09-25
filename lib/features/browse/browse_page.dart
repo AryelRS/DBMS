@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import '../../core/database_gateway.dart';
 import '../../core/workspace.dart';
 import '../../core/widgets.dart';
+import 'nosql/nosql_actions_page.dart';
+import 'relational/table_data_page.dart';
+import 'relational/diagnostics_page.dart';
 
 class BrowsePage extends StatefulWidget {
   const BrowsePage({super.key, required this.workspace});
@@ -130,6 +133,29 @@ class _BrowsePageState extends State<BrowsePage> {
     }
   }
 
+  Future<void> editNoSql([dynamic entry]) async {
+    final connection = widget.workspace.selected;
+    if (connection == null) return;
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => NoSqlActionsPage(
+          workspace: widget.workspace,
+          connection: Map<String, dynamic>.from(connection),
+          database: connection['dbType'] == 'redis' && database.isEmpty
+              ? '0'
+              : database,
+          collection: collection,
+          entry: entry,
+        ),
+      ),
+    );
+    if (mounted &&
+        changed == true &&
+        widget.workspace.selectedId == connection['id']) {
+      await load();
+    }
+  }
+
   Future<void> open(dynamic entry) async {
     final connection = widget.workspace.selected!;
     final type = connection['dbType'];
@@ -175,7 +201,7 @@ class _BrowsePageState extends State<BrowsePage> {
         });
         await load();
       } else {
-        await detail('Documento · Extended JSON', entry);
+        await editNoSql(entry);
       }
     } else if (type == 'redis') {
       setState(() => busy = true);
@@ -186,14 +212,16 @@ class _BrowsePageState extends State<BrowsePage> {
           'action': 'detail',
           'key': name,
         });
-        if (mounted) await detail(name, value);
+        if (mounted && widget.workspace.selectedId == connection['id']) {
+          await editNoSql(value);
+        }
       } catch (failure) {
         if (mounted) showMessage(context, failure.toString());
       } finally {
         if (mounted) setState(() => busy = false);
       }
     } else {
-      await detail(name, entry);
+      await editNoSql(entry);
     }
   }
 
@@ -316,6 +344,61 @@ class _BrowsePageState extends State<BrowsePage> {
                       collection,
                     ].where((value) => value.isNotEmpty).join(' / '),
                   ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (isRelational(connection))
+                    OutlinedButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => DiagnosticsPage(
+                                  workspace: workspace,
+                                  connection: Map<String, dynamic>.from(
+                                    connection,
+                                  ),
+                                  database: database,
+                                ),
+                              ),
+                            ),
+                      icon: const Icon(Icons.monitor_heart_outlined),
+                      label: const Text('Diagnósticos'),
+                    ),
+                  if (isRelational(connection) && level == 'columns')
+                    FilledButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => TableDataPage(
+                                  workspace: workspace,
+                                  connection: Map<String, dynamic>.from(
+                                    connection,
+                                  ),
+                                  database: database,
+                                  schema: schema,
+                                  table: collection,
+                                ),
+                              ),
+                            ),
+                      icon: const Icon(Icons.table_chart_outlined),
+                      label: const Text('Ver y editar datos'),
+                    ),
+                  if (!isRelational(connection) &&
+                      connection['readOnly'] != true &&
+                      (type != 'mongodb' || level == 'documents'))
+                    FilledButton.icon(
+                      onPressed: busy ? null : () => editNoSql(),
+                      icon: const Icon(Icons.add),
+                      label: Text(
+                        type == 'mongodb' ? 'Nuevo documento' : 'Nueva clave',
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 12),
