@@ -113,6 +113,7 @@ void main() {
     final draft = gateway.draft;
     expect(draft['ssl'], isFalse);
     expect(draft['sslMode'], 'disable');
+    expect(draft['connectionMode'], 'direct');
     expect(draft['connectTimeoutSecs'], 25);
     expect(tester.takeException(), isNull);
   });
@@ -168,6 +169,30 @@ void main() {
     );
     await reveal(tester, find.text('Desactivado'));
     expect(find.text('Desactivado'), findsOneWidget);
+  });
+
+  testWidgets('método proxy muestra sus campos y se envía explícito', (
+    tester,
+  ) async {
+    final gateway = ProbeGateway();
+    await open(tester, gateway, size: const Size(1024, 900));
+    await fill(tester);
+    await choose(tester, 'Directa', 'Proxy HTTP');
+    await reveal(
+      tester,
+      find.widgetWithText(TextFormField, 'Servidor del proxy'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Servidor del proxy'),
+      'proxy.local',
+    );
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await press(tester, 'Guardar conexión');
+    expect(gateway.draft['connectionMode'], 'proxy');
+    expect(gateway.draft['proxyEnabled'], isTrue);
+    expect(gateway.draft['sshEnabled'], isFalse);
+    expect(gateway.draft['proxyHost'], 'proxy.local');
   });
 
   testWidgets('prueba de conexión muestra cada fase del diagnóstico', (

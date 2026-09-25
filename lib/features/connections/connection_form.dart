@@ -51,6 +51,11 @@ class _ConnectionFormState extends State<ConnectionForm> {
   late final connectTimeout = TextEditingController(
     text: '${widget.connection?['connectTimeoutSecs'] ?? 15}',
   );
+  String get connectionMode => sshEnabled
+      ? 'ssh'
+      : proxyEnabled
+      ? 'proxy'
+      : 'direct';
   bool get tlsEnabled =>
       sslModesFor(dbType) == null ? ssl : sslMode != 'disable';
   late String sshProfileId = widget.connection?['sshProfileId'] ?? '';
@@ -142,6 +147,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
     'isProduction': production,
     'ssl': tlsEnabled,
     'sslMode': sslMode,
+    'connectionMode': connectionMode,
     'connectTimeoutSecs': int.tryParse(connectTimeout.text) ?? 15,
     'sslRootCert': acceptsRootCert ? sslRootCert.text.trim() : '',
     'queryTimeoutSecs': widget.connection?['queryTimeoutSecs'] ?? 30,
@@ -549,22 +555,41 @@ class _ConnectionFormState extends State<ConnectionForm> {
                   ),
                 ],
                 const SizedBox(height: 16),
-                Text(
-                  'Transportes',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Túnel SSH'),
-                  value: sshEnabled,
+                DropdownButtonFormField<String>(
+                  key: ValueKey('modo-$connectionMode'),
+                  isExpanded: true,
+                  initialValue: connectionMode,
+                  decoration: InputDecoration(
+                    labelText: 'Método de conexión',
+                    helperMaxLines: 3,
+                    helperText: switch (connectionMode) {
+                      'ssh' =>
+                        'La base se alcanza desde el servidor SSH; indica arriba su host y puerto tal como los ve ese servidor.',
+                      'proxy' =>
+                        'El proxy HTTP abre un túnel CONNECT hacia el servidor y puerto indicados.',
+                      _ =>
+                        'TCP directo desde este dispositivo, por Internet o red local.',
+                    },
+                  ),
+                  items: [
+                    for (final mode in connectionModes.entries)
+                      DropdownMenuItem(
+                        value: mode.key,
+                        child: Text(mode.value),
+                      ),
+                  ],
                   onChanged: busy
                       ? null
                       : (value) {
-                          setState(() => sshEnabled = value);
-                          if (value) loadProfiles();
+                          setState(() {
+                            sshEnabled = value == 'ssh';
+                            proxyEnabled = value == 'proxy';
+                          });
+                          if (value == 'ssh') loadProfiles();
                         },
                 ),
                 if (sshEnabled) ...[
+                  const SizedBox(height: 16),
                   if (loadingProfiles) const LinearProgressIndicator(),
                   if (profileError != null) Text(profileError!),
                   DropdownButtonFormField<String>(
@@ -627,15 +652,19 @@ class _ConnectionFormState extends State<ConnectionForm> {
                     label: const Text('Administrar saltos y claves'),
                   ),
                 ],
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Proxy HTTP CONNECT'),
-                  value: proxyEnabled,
-                  onChanged: busy
-                      ? null
-                      : (value) => setState(() => proxyEnabled = value),
-                ),
+                if (sshEnabled)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Llegar al servidor SSH mediante proxy HTTP',
+                    ),
+                    value: proxyEnabled,
+                    onChanged: busy
+                        ? null
+                        : (value) => setState(() => proxyEnabled = value),
+                  ),
                 if (proxyEnabled) ...[
+                  const SizedBox(height: 16),
                   const Text(
                     'El proxy debe admitir CONNECT. El proxy por sí solo no cifra la conexión; utiliza TLS en redes no confiables.',
                   ),
