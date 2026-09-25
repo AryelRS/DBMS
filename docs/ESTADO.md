@@ -128,21 +128,27 @@ Las pruebas Flutter cubren catálogo y teclado a 390×844, navegación lateral y
 
 ### Prueba solo del túnel SSH
 
-Botón «Probar túnel» en el formulario del salto (valores sin guardar) y «Probar túnel SSH» en la sección SSH del formulario de conexión. El método del puente `testSshTunnel` (`DirectSshTunnelProbe`) resuelve el primer salto, autentica con huella fijada y, desde la conexión, abre un canal `direct-tcpip` hacia servidor y puerto de la base y lo cierra sin enviarle nada. La contraseña y la URI de la base no se transmiten. No sustituye a «Probar conexión»: TLS y autenticación de la base quedan fuera.
+Botón «Probar túnel» en el formulario del salto (valores sin guardar) y «Probar túnel SSH» en la sección SSH del formulario de conexión. El método del puente `testSshTunnel` (`DirectSshTunnelProbe`) resuelve el primer salto, autentica con huella fijada y, desde la conexión, abre un canal `direct-tcpip` hacia servidor y puerto de la base. La contraseña y la URI de la base no se transmiten. No sustituye a «Probar conexión»: TLS y autenticación de la base quedan fuera.
 
-Prueba real en el teléfono (`secretos_pruebas.py ejecutar -d 1ea64fa8 --solo "SSH kore" -- --plain-name "prueba solo del túnel SSH"`), salto OpenSSH 8.9p1:
+**Saludo y cierre ordenado.** El canal ya no se abre y corta sin datos: `DirectProtocolGreeting` completa un saludo mínimo y espera a que el servidor cierre. PostgreSQL recibe `SSLRequest` (con «S» se negocia TLS y se cierra con `close_notify`); MySQL/MariaDB completa la autenticación con el usuario inexistente `dbms_prueba_tunel` y recibe el rechazo 1045, que no cuenta para `max_connect_errors` (sí puede quedar en el registro del servidor). Otros motores siguen sin saludo. Detalle en `ARQUITECTURA.md`.
+
+**TLS desactivado con SSH.** El informe y la ayuda del formulario decían «el tráfico viaja sin cifrar». Con túnel, SSH cifra el tramo hasta el salto; solo el tramo salto→base va en claro, y no sale del servidor SSH si el destino es `localhost`. Ahora ambos lo indican.
+
+Prueba real en el teléfono (`secretos_pruebas.py ejecutar -d 1ea64fa8 -- --plain-name "prueba solo del túnel SSH"`, desde un worktree con solo estos cambios), salto OpenSSH 8.9p1:
 
 | Caso | Resultado real |
 | --- | --- |
 | Salto con huella, sin destino | `dns`/`ssh` OK; `forward` omitido |
-| Reenvío hacia la base del salto | `forward` OK (canal abierto) |
+| Reenvío hacia PostgreSQL 16.4 del salto (`localhost`) | Canal OK; `SSLRequest` → «N», cierre ordenado |
+| Mismo salto → PostgreSQL demo, MariaDB 10.6.27 pubs y MySQL 8.0.32 Rfam | Canal OK; PostgreSQL «N»; MariaDB y MySQL completan el saludo con rechazo 1045 |
 | Puerto 1 en el salto | `forward` ERROR «no pudo conectar con el destino» |
 | Sin huella fijada | OK con advertencia y huella mostrada |
 | Huella distinta | ERROR `ssh` («HostKey has been changed») |
 | Contraseña de base errónea | Túnel OK: la base no interviene |
+| «Probar conexión» sin TLS por el salto | Paso TLS: «SSH cifra el tramo hasta …; de allí a localhost:1201 el tráfico no sale del servidor SSH» |
 | Botón «Probar túnel» en el formulario real | Diálogo «Túnel SSH establecido» en los tres saltos válidos |
 
-Ninguna de las 10 credenciales de los destinos aparece en la salida de la prueba ni en 59.643 líneas de logcat. Comprobaciones: `flutter analyze` sin avisos, 71 pruebas Flutter (2 nuevas: borrador sin guardar a 360 px, sin contraseña de base), 51 JUnit (3 nuevas: configuración previa a la red, servidor que no es SSH y puerto cerrado), formato Dart y APK de depuración compilado por el script.
+La rama TLS de PostgreSQL («S») no pudo probarse con un servidor real: ningún destino disponible la ofrece. Está cubierta por JUnit con un servidor TLS local (certificado de `keytool`), que comprueba el `close_notify`. Ninguna contraseña de los destinos aparece en la salida ni en 66.121 líneas de logcat. Comprobaciones en el worktree: `flutter analyze` sin avisos, formato Dart, 72 pruebas Flutter, 59 JUnit (11 del túnel) y APK de depuración compilado por el script.
 
 ## Pendientes priorizados
 
