@@ -85,6 +85,20 @@ final class DirectTransport {
     }
 
     private static Route openSsh(JSONObject config, String targetHost, int targetPort) throws Exception {
+        Session session = connectSsh(config);
+        try {
+            int localPort = session.setPortForwardingL("127.0.0.1", 0, targetHost, targetPort);
+            DirectTraceSocketFactory.noteTunnel("SSH " + session.getHost() + ":" + session.getPort()
+                    + " autenticado; reenvío 127.0.0.1:" + localPort + " → " + targetHost + ":" + targetPort);
+            return new Route("127.0.0.1", localPort, session::disconnect);
+        } catch (Exception error) {
+            session.disconnect();
+            throw error;
+        }
+    }
+
+    /** Abre y autentica la sesión SSH, con huella fijada y proxy HTTP si están configurados. */
+    static Session connectSsh(JSONObject config) throws Exception {
         JSch jsch = new JSch();
         String authMethod = config.optString("sshAuthMethod", "password");
         if ("private-key".equals(authMethod)) {
@@ -130,10 +144,7 @@ final class DirectTransport {
         try {
             session.connect(timeoutMillis(config));
             DirectTraceSocketFactory.noteSshHostKey(sha256Fingerprint(session.getHostKey()));
-            int localPort = session.setPortForwardingL("127.0.0.1", 0, targetHost, targetPort);
-            DirectTraceSocketFactory.noteTunnel("SSH " + session.getHost() + ":" + session.getPort()
-                    + " autenticado; reenvío 127.0.0.1:" + localPort + " → " + targetHost + ":" + targetPort);
-            return new Route("127.0.0.1", localPort, session::disconnect);
+            return session;
         } catch (Exception error) {
             session.disconnect();
             throw error;
@@ -164,7 +175,7 @@ final class DirectTransport {
         }
     }
 
-    private static String sha256Fingerprint(HostKey hostKey) {
+    static String sha256Fingerprint(HostKey hostKey) {
         if (hostKey == null) return "";
         try {
             byte[] blob = Base64.decode(hostKey.getKey(), Base64.DEFAULT);
@@ -175,7 +186,7 @@ final class DirectTransport {
         }
     }
 
-    private static int timeoutMillis(JSONObject config) {
+    static int timeoutMillis(JSONObject config) {
         return Math.max(1, config.optInt("connectTimeoutSecs", 10)) * 1_000;
     }
 

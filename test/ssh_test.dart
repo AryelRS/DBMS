@@ -23,6 +23,14 @@ class SshGateway implements DatabaseGateway {
         return arguments['key'];
       case 'deleteSshProfile':
         return {'ok': true};
+      case 'testSshTunnel':
+        return {
+          'ok': true,
+          'steps': [
+            {'phase': 'ssh', 'status': 'ok', 'message': 'SSH OK', 'ms': 80},
+            {'phase': 'forward', 'status': 'skipped', 'message': 'Sin destino'},
+          ],
+        };
       case 'deleteSshKey':
         throw const DatabaseException(
           'La clave SSH está en uso por el salto «Producción»',
@@ -156,6 +164,46 @@ void main() {
     expect(gateway.calls.single.$2['profile']['id'], 'jump');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'probar túnel envía el borrador sin guardarlo en pantalla compacta',
+    (tester) async {
+      final gateway = SshGateway();
+      await sshLaunch(
+        tester,
+        SshProfileForm(
+          gateway: gateway,
+          keys: const [],
+          profile: {
+            'id': 'jump',
+            'name': 'Salto',
+            'host': 'ssh.local',
+            'port': 22,
+            'username': 'usuario',
+            'authMethod': 'password',
+            'hasPassword': true,
+            'hostKeyFingerprint': '',
+          },
+        ),
+        size: const Size(360, 800),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Servidor SSH'),
+        'ssh2.local',
+      );
+      await reach(tester, 'Probar túnel');
+      await tester.tap(find.text('Probar túnel'));
+      await tester.pumpAndSettle();
+      expect(gateway.calls.single.$1, 'testSshTunnel');
+      final profile = gateway.calls.single.$2['profile'] as Json;
+      expect(profile['id'], 'jump');
+      expect(profile['host'], 'ssh2.local');
+      expect(profile['password'], '');
+      expect(find.text('Túnel SSH establecido'), findsOneWidget);
+      expect(find.text('Reenvío TCP'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('crear salto exige seleccionar clave y transmite solo su ID', (
     tester,

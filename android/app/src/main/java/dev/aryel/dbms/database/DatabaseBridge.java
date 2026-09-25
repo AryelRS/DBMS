@@ -60,6 +60,7 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
             case "saveConnection": saveConnection(call); break;
             case "deleteConnection": deleteConnection(call); break;
             case "testConnection": testConnection(call); break;
+            case "testSshTunnel": testSshTunnel(call); break;
             case "metadata": metadata(call); break;
             case "diagnostics": diagnostics(call); break;
             case "tableTransaction": tableTransaction(call); break;
@@ -179,6 +180,21 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
             if (profile == null) throw new IllegalArgumentException("El salto SSH no existe");
             String line = DirectSshKeyStore.restrictedLine(DirectSshKeyStore.publicKeyLine(key));
             return DirectSshKeyInstaller.apply(profile, line, call.getBoolean("remove", false), 15_000);
+        });
+    }
+
+    /**
+     * Prueba solo el salto SSH, sin abrir la base. Acepta un borrador de salto
+     * ({@code profile}) o de conexión ({@code connection}); los secretos vacíos
+     * se completan con los guardados y nunca vuelven a Flutter.
+     */
+    public void testSshTunnel(DatabaseCall call) {
+        run(call, () -> {
+            BridgeObject profile = call.getObject("profile");
+            if (profile != null) return DirectSshTunnelProbe.test(sshProfiles().tunnelConfig(profile));
+            JSONObject draft = DirectConnectionValidator.normalizeTransport(
+                    DirectJson.requiredObject(call, "connection"));
+            return DirectSshTunnelProbe.test(effectiveConnection(draft));
         });
     }
 

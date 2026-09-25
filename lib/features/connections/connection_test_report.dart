@@ -6,6 +6,7 @@ const _phaseLabels = {
   'dns': 'DNS',
   'ssh': 'Túnel SSH',
   'proxy': 'Proxy HTTP',
+  'forward': 'Reenvío TCP',
   'tcp': 'TCP',
   'tls': 'TLS',
   'auth': 'Autenticación',
@@ -83,24 +84,24 @@ class ConnectionTestReport extends StatelessWidget {
   };
 }
 
-Future<void> showConnectionTestReport(BuildContext context, Json result) =>
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          result['ok'] == true ? 'Conexión establecida' : 'La conexión falló',
-        ),
-        content: SizedBox(
-          width: 560,
-          child: SingleChildScrollView(
-            child: ConnectionTestReport(result: result),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cerrar'),
-          ),
-        ],
+Future<void> showConnectionTestReport(
+  BuildContext context,
+  Json result, {
+  String okTitle = 'Conexión establecida',
+  String errorTitle = 'La conexión falló',
+}) => showDialog<void>(
+  context: context,
+  builder: (context) => AlertDialog(
+    title: Text(result['ok'] == true ? okTitle : errorTitle),
+    content: SizedBox(
+      width: 560,
+      child: SingleChildScrollView(child: ConnectionTestReport(result: result)),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cerrar'),
       ),
-    );
+    ],
+  ),
+);

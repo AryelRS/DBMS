@@ -9,6 +9,7 @@ import 'dart:io';
 
 import 'package:dbms/app.dart';
 import 'package:dbms/core/database_gateway.dart';
+import 'package:dbms/features/settings/ssh_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -492,6 +493,95 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 10)),
   );
+
+  testWidgets('prueba solo del túnel SSH', (tester) async {
+    final targets = [
+      ..._list('destinos'),
+      ..._list('tuneles'),
+    ].where((target) => target['ssh'] != null);
+    if (targets.isEmpty) return markTestSkipped('Sin destinos con «ssh»');
+    final gateway = NativeDatabaseGateway();
+    final mismatches = <String>[];
+    void check(String label, Json result, String expected) {
+      _report(label, result);
+      final actual = result['ok'] == true ? 'ok' : '${result['phase']}';
+      if (actual != expected) {
+        mismatches.add('$label: esperado $expected, obtenido $actual');
+      }
+    }
+
+    for (final target in targets) {
+      final name = '${target['nombre']}';
+      // La base no interviene: sus fallos no afectan al túnel.
+      final expected = target['esperado'] is String
+          ? '${target['esperado']}'
+          : 'ok';
+      final tunnelExpected = ['ssh', 'proxy', 'dns'].contains(expected)
+          ? expected
+          : 'ok';
+      final profileId = await _saveSshProfile(gateway, target);
+      try {
+        final connection = _draft({
+          ...target,
+          'sshProfileId': profileId,
+        }, 'disable');
+        check(
+          'túnel $name (salto)',
+          jsonMap(
+            await gateway.call('testSshTunnel', {
+              'profile': {'id': profileId},
+            }),
+          ),
+          tunnelExpected,
+        );
+        check(
+          'túnel $name (reenvío)',
+          jsonMap(
+            await gateway.call('testSshTunnel', {'connection': connection}),
+          ),
+          tunnelExpected,
+        );
+        if (tunnelExpected == 'ok') {
+          check(
+            'túnel $name (puerto cerrado)',
+            jsonMap(
+              await gateway.call('testSshTunnel', {
+                'connection': {...connection, 'port': 1},
+              }),
+            ),
+            'forward',
+          );
+          final profile = jsonMap(
+            await gateway.call('getSshProfile', {'id': profileId}),
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: SshProfileForm(
+                gateway: gateway,
+                keys: const [],
+                profile: profile,
+              ),
+            ),
+          );
+          await _settle(tester);
+          await _show(tester, find.text('Probar túnel'));
+          await tester.tap(find.text('Probar túnel'));
+          await _waitFor(tester, find.text('Cerrar'));
+          final ok = find.text('Túnel SSH establecido').evaluate().isNotEmpty;
+          _log('UI | túnel $name | ${ok ? 'OK' : 'ERROR'}');
+          if (!ok) mismatches.add('UI túnel $name: el diálogo no indica éxito');
+          await tester.tap(find.text('Cerrar'));
+          await _settle(tester);
+        }
+      } finally {
+        await gateway.call('deleteSshProfile', {'id': profileId});
+      }
+    }
+    for (final mismatch in mismatches) {
+      _log('DISCREPANCIA | $mismatch');
+    }
+    expect(mismatches, isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 10)));
 
   testWidgets('seguridad: secretos cifrados en reposo', (tester) async {
     final gateway = NativeDatabaseGateway();

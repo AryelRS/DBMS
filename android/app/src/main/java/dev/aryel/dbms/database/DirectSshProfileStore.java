@@ -73,18 +73,7 @@ final class DirectSshProfileStore {
     JSONObject save(JSONObject incoming) throws Exception {
         String id = incoming.optString("id", "").trim();
         if (id.isEmpty()) id = UUID.randomUUID().toString();
-        JSONObject existing = get(id);
-        JSONObject merged = existing == null ? new JSONObject() : new JSONObject(existing.toString());
-        JSONArray names = incoming.names();
-        if (names != null) {
-            for (int index = 0; index < names.length(); index++) {
-                String name = names.getString(index);
-                Object value = incoming.get(name);
-                if (isSecret(name) && value instanceof String && ((String) value).isEmpty() && existing != null) continue;
-                merged.put(name, value);
-            }
-        }
-        merged.put("id", id);
+        JSONObject merged = merge(incoming, id);
         validate(merged);
         if ("private-key".equals(merged.optString("authMethod"))
                 && keys.get(merged.optString("keyId")) == null) {
@@ -108,6 +97,30 @@ final class DirectSshProfileStore {
         return merged;
     }
 
+    /** Combina un borrador con el perfil guardado; un secreto vacío conserva el valor anterior. */
+    private JSONObject merge(JSONObject incoming, String id) throws Exception {
+        JSONObject existing = id.isEmpty() ? null : get(id);
+        JSONObject merged = existing == null ? new JSONObject() : new JSONObject(existing.toString());
+        JSONArray names = incoming.names();
+        if (names != null) {
+            for (int index = 0; index < names.length(); index++) {
+                String name = names.getString(index);
+                Object value = incoming.get(name);
+                if (isSecret(name) && value instanceof String && ((String) value).isEmpty() && existing != null) continue;
+                merged.put(name, value);
+            }
+        }
+        merged.put("id", id);
+        return merged;
+    }
+
+    /** Configuración efectiva de un borrador de salto, para probarlo sin guardarlo. */
+    JSONObject tunnelConfig(JSONObject draft) throws Exception {
+        JSONObject merged = merge(draft, draft.optString("id", "").trim());
+        validate(merged);
+        return withProfile(new JSONObject(), merged);
+    }
+
     boolean remove(String id) {
         Set<String> ids = new LinkedHashSet<>(preferences().getStringSet(IDS, Collections.emptySet()));
         boolean existed = ids.remove(id);
@@ -123,7 +136,10 @@ final class DirectSshProfileStore {
         if (profile == null) throw new IllegalArgumentException("El perfil SSH guardado no existe; selecciónalo de nuevo en Ajustes");
         // La configuración efectiva existe solo durante la llamada nativa; la conexión guarda el ID del perfil.
         // Las contraseñas y claves SSH no se duplican en la conexión ni se devuelven a Flutter.
-        JSONObject effective = new JSONObject(connection.toString());
+        return withProfile(new JSONObject(connection.toString()), profile);
+    }
+
+    private JSONObject withProfile(JSONObject effective, JSONObject profile) throws Exception {
         effective.put("sshEnabled", true);
         effective.put("sshHost", profile.optString("host"));
         effective.put("sshPort", profile.optInt("port", 22));

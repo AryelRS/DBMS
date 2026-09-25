@@ -78,6 +78,44 @@ void main() {
     },
   );
 
+  testWidgets('probar túnel SSH omite la contraseña de la base y no guarda', (
+    tester,
+  ) async {
+    final gateway = TransportGateway()
+      ..profiles = [
+        {'id': 'jump', 'name': 'Salto elegido', 'hostKeyFingerprint': ''},
+      ];
+    await sshLaunch(
+      tester,
+      ConnectionForm(
+        gateway: gateway,
+        connection: connection({'sshEnabled': true, 'sshProfileId': 'jump'}),
+      ),
+      size: const Size(360, 800),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Contraseña'),
+      'clave de base',
+    );
+    // El campo enfocado devolvería el desplazamiento a su cursor.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await reach(tester, 'Probar túnel SSH');
+    await tester.tap(find.text('Probar túnel SSH'));
+    await tester.pumpAndSettle();
+    final request = gateway.calls.singleWhere(
+      (call) => call.$1 == 'testSshTunnel',
+    );
+    final draft = request.$2['connection'] as Json;
+    expect(draft['sshProfileId'], 'jump');
+    expect(draft['host'], 'db.local');
+    expect(draft['port'], 5432);
+    expect(draft['password'], '');
+    expect(gateway.calls.any((call) => call.$1 == 'saveConnection'), isFalse);
+    expect(find.text('Túnel SSH establecido'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'cadena MongoDB guardada permite editar sin servidor ni leer secreto',
     (tester) async {

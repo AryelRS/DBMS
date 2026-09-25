@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/database_gateway.dart';
 import '../../core/widgets.dart';
+import '../connections/connection_test_report.dart';
 
 /// Solo recibe resúmenes; las claves importadas permanecen en Android.
 class SshPage extends StatefulWidget {
@@ -377,23 +380,48 @@ class _SshProfileFormState extends State<SshProfileForm> {
     super.dispose();
   }
 
+  Json draft() => {
+    if (widget.profile != null) 'id': widget.profile!['id'],
+    'name': name.text.trim(),
+    'host': host.text.trim(),
+    'port': int.parse(port.text),
+    'username': username.text.trim(),
+    'hostKeyFingerprint': fingerprint.text.trim(),
+    'authMethod': method,
+    'keyId': method == 'private-key' ? keyId : '',
+    'password': method == 'password' ? password.text : '',
+  };
+
+  /// Prueba solo el salto con los valores del formulario, sin guardarlo.
+  Future<void> test() async {
+    if (!formKey.currentState!.validate()) return;
+    setState(() => busy = true);
+    try {
+      final result = jsonMap(
+        await widget.gateway.call('testSshTunnel', {'profile': draft()}),
+      );
+      if (mounted) {
+        unawaited(
+          showConnectionTestReport(
+            context,
+            result,
+            okTitle: 'Túnel SSH establecido',
+            errorTitle: 'El túnel SSH falló',
+          ),
+        );
+      }
+    } catch (failure) {
+      if (mounted) showMessage(context, failure.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> save() async {
     if (!formKey.currentState!.validate()) return;
     setState(() => busy = true);
     try {
-      await widget.gateway.call('saveSshProfile', {
-        'profile': {
-          if (widget.profile != null) 'id': widget.profile!['id'],
-          'name': name.text.trim(),
-          'host': host.text.trim(),
-          'port': int.parse(port.text),
-          'username': username.text.trim(),
-          'hostKeyFingerprint': fingerprint.text.trim(),
-          'authMethod': method,
-          'keyId': method == 'private-key' ? keyId : '',
-          'password': method == 'password' ? password.text : '',
-        },
-      });
+      await widget.gateway.call('saveSshProfile', {'profile': draft()});
       password.clear();
       if (mounted) Navigator.pop(context, true);
     } catch (failure) {
@@ -533,9 +561,23 @@ class _SshProfileFormState extends State<SshProfileForm> {
                   ),
                 const SizedBox(height: 24),
                 if (busy) const LinearProgressIndicator(),
-                FilledButton(
-                  onPressed: busy ? null : save,
-                  child: const Text('Guardar salto'),
+                const SizedBox(height: 12),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : test,
+                      icon: const Icon(Icons.wifi_tethering),
+                      label: const Text('Probar túnel'),
+                    ),
+                    FilledButton.icon(
+                      onPressed: busy ? null : save,
+                      icon: const Icon(Icons.check),
+                      label: const Text('Guardar salto'),
+                    ),
+                  ],
                 ),
               ],
             ),

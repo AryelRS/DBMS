@@ -136,7 +136,7 @@ class _ConnectionFormState extends State<ConnectionForm> {
     ...?widget.connection,
     'name': name.text.trim(),
     'host': host.text.trim(),
-    'port': int.parse(port.text),
+    'port': int.tryParse(port.text) ?? 0,
     'database': database.text.trim(),
     'username': username.text.trim(),
     'password': password.text,
@@ -160,6 +160,38 @@ class _ConnectionFormState extends State<ConnectionForm> {
     'proxyPassword': proxyPassword.text,
     'connectionString': connectionString.text.trim(),
   };
+
+  /// Prueba solo el salto SSH y el reenvío hacia servidor y puerto, sin abrir la base.
+  Future<void> testTunnel() async {
+    if (sshProfileId.isEmpty && !hasLegacySsh) {
+      showMessage(context, 'Selecciona un salto SSH.');
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      // La base no interviene: su contraseña y la cadena URI no salen de la interfaz.
+      final result = jsonMap(
+        await widget.gateway.call('testSshTunnel', {
+          'connection': {...draft(), 'password': '', 'connectionString': ''},
+        }),
+      );
+      if (mounted) {
+        unawaited(
+          showConnectionTestReport(
+            context,
+            result,
+            okTitle: 'Túnel SSH establecido',
+            errorTitle: 'El túnel SSH falló',
+          ),
+        );
+      }
+    } catch (failure) {
+      if (mounted) showMessage(context, failure.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> submit(bool test) async {
     if (!formKey.currentState!.validate()) return;
     if (hasUri && (sshEnabled || proxyEnabled)) {
@@ -616,21 +648,31 @@ class _ConnectionFormState extends State<ConnectionForm> {
                   const Text(
                     'Producción requiere la huella SHA256 del servidor. La conexión referencia el salto sin copiar sus credenciales.',
                   ),
-                  TextButton.icon(
-                    onPressed: busy
-                        ? null
-                        : () async {
-                            await Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    SshPage(gateway: widget.gateway),
-                              ),
-                            );
-                            if (mounted) await loadProfiles();
-                          },
-                    icon: const Icon(Icons.key_outlined),
-                    label: const Text('Administrar saltos y claves'),
+                  Wrap(
+                    spacing: 12,
+                    children: [
+                      TextButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        SshPage(gateway: widget.gateway),
+                                  ),
+                                );
+                                if (mounted) await loadProfiles();
+                              },
+                        icon: const Icon(Icons.key_outlined),
+                        label: const Text('Administrar saltos y claves'),
+                      ),
+                      TextButton.icon(
+                        onPressed: busy || loadingProfiles ? null : testTunnel,
+                        icon: const Icon(Icons.wifi_tethering),
+                        label: const Text('Probar túnel SSH'),
+                      ),
+                    ],
                   ),
                 ],
                 if (sshEnabled)
