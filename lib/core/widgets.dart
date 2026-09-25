@@ -95,3 +95,67 @@ Future<bool> confirmAction(
   controller.dispose();
   return result ?? false;
 }
+
+/// Campo para contraseñas y frases de paso.
+///
+/// Siempre está ofuscado y no ofrece «Mostrar»: Flutter desactiva copiar y
+/// cortar en texto ofuscado y el menú solo permite pegar. Un secreto guardado
+/// nunca vuelve de Android: se representa con puntos y se reemplaza al escribir
+/// otro. Vacío conserva el valor cifrado.
+class SecretField extends StatelessWidget {
+  const SecretField({
+    super.key,
+    required this.controller,
+    required this.label,
+    this.saved = false,
+    this.enabled = true,
+    this.required = false,
+    this.helper,
+  });
+  final TextEditingController controller;
+  final String label;
+  final bool saved;
+  final bool enabled;
+  final bool required;
+  final String? helper;
+
+  @override
+  Widget build(BuildContext context) => TextFormField(
+    controller: controller,
+    enabled: enabled,
+    obscureText: true,
+    autocorrect: false,
+    enableSuggestions: false,
+    enableIMEPersonalizedLearning: false,
+    contextMenuBuilder: (context, state) =>
+        AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: state.contextMenuAnchors,
+          buttonItems: state.contextMenuButtonItems
+              .where(
+                (item) =>
+                    item.type == ContextMenuButtonType.paste ||
+                    item.type == ContextMenuButtonType.selectAll,
+              )
+              .toList(),
+        ),
+    decoration: InputDecoration(
+      labelText: label,
+      hintText: saved ? '••••••••' : null,
+      floatingLabelBehavior: saved ? FloatingLabelBehavior.always : null,
+      suffixIcon: saved
+          ? const Icon(Icons.lock_outline, semanticLabel: 'Guardada y cifrada')
+          : null,
+      helperMaxLines: 3,
+      helperText:
+          helper ??
+          (saved
+              ? 'Guardada cifrada en este dispositivo; no se muestra ni se puede copiar. Escribe otra para reemplazarla.'
+              : null),
+    ),
+    validator: required && !saved
+        ? (value) => value == null || value.isEmpty
+              ? 'Este campo es obligatorio'
+              : null
+        : null,
+  );
+}

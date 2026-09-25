@@ -109,7 +109,6 @@ class _ConnectionFormState extends State<ConnectionForm> {
   }
 
   bool busy = false;
-  bool obscure = true;
   @override
   void dispose() {
     for (final c in [
@@ -353,29 +352,11 @@ class _ConnectionFormState extends State<ConnectionForm> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                TextFormField(
+                SecretField(
                   controller: password,
                   enabled: !busy,
-                  obscureText: obscure,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  decoration: InputDecoration(
-                    labelText: 'Contraseña',
-                    helperText: widget.connection?['hasPassword'] == true
-                        ? 'Déjala vacía para conservar la contraseña guardada.'
-                        : null,
-                    suffixIcon: IconButton(
-                      tooltip: obscure
-                          ? 'Mostrar contraseña'
-                          : 'Ocultar contraseña',
-                      onPressed: () => setState(() => obscure = !obscure),
-                      icon: Icon(
-                        obscure
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                      ),
-                    ),
-                  ),
+                  label: 'Contraseña',
+                  saved: widget.connection?['hasPassword'] == true,
                 ),
                 if (supportsUri) ...[
                   const SizedBox(height: 16),
@@ -703,19 +684,11 @@ class _ConnectionFormState extends State<ConnectionForm> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  TextFormField(
+                  SecretField(
                     controller: proxyPassword,
                     enabled: !busy,
-                    obscureText: true,
-                    enableSuggestions: false,
-                    autocorrect: false,
-                    decoration: InputDecoration(
-                      labelText: 'Contraseña del proxy',
-                      helperMaxLines: 3,
-                      helperText: widget.connection?['hasProxyPassword'] == true
-                          ? 'Vacía conserva la contraseña guardada.'
-                          : null,
-                    ),
+                    label: 'Contraseña del proxy',
+                    saved: widget.connection?['hasProxyPassword'] == true,
                   ),
                 ],
                 const SizedBox(height: 24),

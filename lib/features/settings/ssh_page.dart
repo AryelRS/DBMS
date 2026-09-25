@@ -346,16 +346,15 @@ class _SshProfileFormState extends State<SshProfileForm> {
                 ),
                 const SizedBox(height: 16),
                 if (method == 'password')
-                  field(
-                    password,
-                    'Contraseña SSH',
-                    secret: true,
-                    helper: widget.profile?['hasPassword'] == true
-                        ? 'Vacía conserva la contraseña guardada.'
-                        : null,
-                    validator: (value) => widget.profile?['hasPassword'] == true
-                        ? null
-                        : _required(value),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: SecretField(
+                      controller: password,
+                      enabled: !busy,
+                      label: 'Contraseña SSH',
+                      saved: widget.profile?['hasPassword'] == true,
+                      required: true,
+                    ),
                   )
                 else
                   DropdownButtonFormField<String>(
@@ -482,19 +481,14 @@ class _SshKeyFormState extends State<SshKeyForm> {
                   validator: _required,
                 ),
                 const SizedBox(height: 16),
-                TextFormField(
+                SecretField(
                   controller: passphrase,
                   enabled: !busy,
-                  obscureText: true,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  decoration: InputDecoration(
-                    labelText: 'Frase de paso',
-                    helperMaxLines: 4,
-                    helperText: widget.sshKey == null
-                        ? 'Si el archivo está cifrado, introduce su frase de paso.'
-                        : 'Vacía conserva la frase guardada al editar. Al reemplazar el archivo, introduce la frase del nuevo archivo.',
-                  ),
+                  label: 'Frase de paso',
+                  saved: widget.sshKey?['hasPassphrase'] == true,
+                  helper: widget.sshKey == null
+                      ? 'Si el archivo está cifrado, introduce su frase de paso.'
+                      : 'Vacía conserva la frase guardada al editar. Al reemplazar el archivo, introduce la frase del nuevo archivo.',
                 ),
                 const SizedBox(height: 24),
                 if (busy) const LinearProgressIndicator(),
