@@ -3,20 +3,26 @@ package dev.aryel.dbms.database;
 import android.util.Log;
 
 import com.jcraft.jsch.Channel;
-import com.jcraft.jsch.JSchException;
 import com.jcraft.jsch.Session;
 
 import org.json.JSONObject;
 
+import java.io.Closeable;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Prueba solo el salto SSH: DNS del primer salto, huella, autenticación y, si hay
- * destino, que el servidor SSH abra un canal TCP hacia él. No habla el protocolo
- * de la base ni le envía credenciales. Los registros no incluyen usuario ni secretos.
+ * destino, que el servidor SSH abra un canal TCP hacia él. Por ese canal se
+ * completa un saludo mínimo del protocolo ({@link DirectProtocolGreeting}) sin
+ * credenciales de la base. Los registros no incluyen usuario ni secretos.
  */
 final class DirectSshTunnelProbe {
     private final JSONObject config;
@@ -109,7 +115,7 @@ final class DirectSshTunnelProbe {
         }
     }
 
-    /** Abre un canal direct-tcpip hacia el destino y lo cierra sin enviar datos. */
+    /** Abre un canal direct-tcpip hacia el destino, saluda al protocolo si lo conoce y lo cierra en orden. */
     private boolean forward(Session session) {
         String target = config.optString("host").trim();
         int port = config.optInt("port");
@@ -123,14 +129,19 @@ final class DirectSshTunnelProbe {
             return true;
         }
         long started = System.nanoTime();
+        int timeout = DirectTransport.timeoutMillis(config);
         Channel channel = null;
         try {
             channel = session.getStreamForwarder(target, port);
-            channel.connect(DirectTransport.timeoutMillis(config));
-            step("forward", "ok", "El servidor SSH abrió un canal TCP hacia " + target + ":" + port
-                    + ". No se envió nada a la base.", elapsed(started));
+            // Sin flujo de entrada asignado, connect espera la confirmación y conserva el motivo de rechazo.
+            InputStream fromRemote = channel.getInputStream();
+            channel.connect(timeout);
+            step("forward", "ok", "El servidor SSH abrió un canal TCP cifrado hacia " + target + ":" + port
+                    + (DirectConnectionProbe.isLoopback(target) ? " (dentro del propio servidor SSH)." : "."),
+                    elapsed(started));
+            greet(channel, fromRemote, timeout);
             return true;
-        } catch (JSchException error) {
+        } catch (Exception error) {
             int reason = channel == null ? -1 : channel.getExitStatus();
             String cause = reason == 1
                     ? "el servidor SSH prohíbe el reenvío TCP (AllowTcpForwarding, PermitOpen o restricciones de la clave)"
@@ -144,6 +155,97 @@ final class DirectSshTunnelProbe {
             return false;
         } finally {
             if (channel != null) channel.disconnect();
+        }
+    }
+
+    /** El saludo no decide el resultado: el túnel ya funciona aunque el servicio responda mal. */
+    private void greet(Channel channel, InputStream fromRemote, int timeout) {
+        String type = config.optString("dbType");
+        if (!DirectProtocolGreeting.supports(type)) {
+            step("protocol", "skipped", "Sin saludo de protocolo para este motor: el canal se cierra sin enviar datos.", -1);
+            return;
+        }
+        long started = System.nanoTime();
+        try (ChannelSocket bridge = new ChannelSocket(fromRemote, channel.getOutputStream(), timeout)) {
+            DirectProtocolGreeting.Result result = DirectProtocolGreeting.run(type, bridge.client, config);
+            bridge.finish(channel, timeout);
+            step("protocol", result.status, result.message, elapsed(started));
+        } catch (Exception error) {
+            step("protocol", "warning", "El canal se abrió, pero el servicio no completó el saludo: "
+                    + error.getClass().getSimpleName() + ": " + DirectErrors.redact(error.getMessage()),
+                    elapsed(started));
+        }
+    }
+
+    /**
+     * Socket local unido al canal SSH para disponer de tiempos de espera y TLS con la
+     * API estándar. Solo acepta la conexión de su propio extremo.
+     */
+    private static final class ChannelSocket implements Closeable {
+        final Socket client = new Socket();
+        private final Socket peer;
+        private final Thread upstream;
+
+        ChannelSocket(InputStream fromRemote, OutputStream toRemote, int timeoutMillis) throws IOException {
+            Socket accepted = null;
+            try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+                listener.setSoTimeout(timeoutMillis);
+                client.connect(listener.getLocalSocketAddress(), timeoutMillis);
+                accepted = listener.accept();
+                if (accepted.getPort() != client.getLocalPort()) {
+                    throw new IOException("Otra aplicación se conectó al puente local del túnel");
+                }
+                client.setSoTimeout(timeoutMillis);
+            } catch (IOException error) {
+                if (accepted != null) accepted.close();
+                client.close();
+                throw error;
+            }
+            peer = accepted;
+            upstream = pump(peer.getInputStream(), toRemote, null, "dbms-tunel-subida");
+            pump(fromRemote, peer.getOutputStream(), peer, "dbms-tunel-bajada");
+        }
+
+        /**
+         * Cierra el extremo local, espera a que los últimos bytes y el EOF lleguen al
+         * canal y a que el servidor cierre su lado, para no cortar la sesión a medias.
+         */
+        void finish(Channel channel, int timeoutMillis) throws InterruptedException {
+            try {
+                client.close();
+            } catch (IOException ignored) {}
+            upstream.join(Math.min(timeoutMillis, 3_000));
+            long deadline = System.currentTimeMillis() + Math.min(timeoutMillis, 3_000);
+            while (!channel.isEOF() && !channel.isClosed() && System.currentTimeMillis() < deadline) Thread.sleep(20);
+        }
+
+        private static Thread pump(InputStream input, OutputStream output, Socket halfClose, String name) {
+            Thread thread = new Thread(() -> {
+                byte[] buffer = new byte[8192];
+                try {
+                    int read;
+                    while ((read = input.read(buffer)) >= 0) {
+                        output.write(buffer, 0, read);
+                        output.flush();
+                    }
+                    if (halfClose != null) halfClose.shutdownOutput();
+                    else output.close();
+                } catch (IOException ignored) {
+                    // El canal o el socket se cerraron; close() libera el resto.
+                }
+            }, name);
+            thread.setDaemon(true);
+            thread.start();
+            return thread;
+        }
+
+        @Override
+        public void close() {
+            for (Socket socket : new Socket[]{client, peer}) {
+                try {
+                    if (socket != null) socket.close();
+                } catch (IOException ignored) {}
+            }
         }
     }
 

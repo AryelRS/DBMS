@@ -510,6 +510,20 @@ void main() {
       }
     }
 
+    // Paso de un informe por fase, o vacío si no está.
+    Json stepOf(Json result, String phase) => (result['steps'] as List)
+        .map(jsonMap)
+        .firstWhere((step) => step['phase'] == phase, orElse: () => {});
+    void expectStep(String label, Json result, String phase, String status) {
+      final actual = '${stepOf(result, phase)['status']}';
+      if (actual != status) {
+        mismatches.add('$label: $phase esperado $status, obtenido $actual');
+      }
+    }
+
+    final direct = _list('destinos').where((target) => target['ssh'] == null);
+    var crossed = false;
+
     for (final target in targets) {
       final name = '${target['nombre']}';
       // La base no interviene: sus fallos no afectan al túnel.
@@ -534,13 +548,39 @@ void main() {
           ),
           tunnelExpected,
         );
-        check(
-          'túnel $name (reenvío)',
-          jsonMap(
-            await gateway.call('testSshTunnel', {'connection': connection}),
-          ),
-          tunnelExpected,
+        final forwarded = jsonMap(
+          await gateway.call('testSshTunnel', {'connection': connection}),
         );
+        check('túnel $name (reenvío)', forwarded, tunnelExpected);
+        if (tunnelExpected == 'ok') {
+          expectStep('túnel $name (reenvío)', forwarded, 'protocol', 'ok');
+          // Sin TLS, el informe distingue el tramo cifrado por SSH.
+          final full = jsonMap(
+            await gateway.call('testConnection', {'connection': connection}),
+          );
+          final tls = '${stepOf(full, 'tls')['message']}';
+          _log('TLS | $name | $tls');
+          if (!tls.contains('SSH cifra el tramo')) {
+            mismatches.add('TLS $name: el informe no menciona el tramo SSH');
+          }
+        }
+        if (tunnelExpected == 'ok' && !crossed) {
+          crossed = true;
+          // Saludo real de otros servidores a través del mismo salto.
+          for (final other in direct) {
+            final label = 'túnel $name → ${other['nombre']}';
+            final result = jsonMap(
+              await gateway.call('testSshTunnel', {
+                'connection': {
+                  ..._draft({...other, 'sshProfileId': profileId}, 'disable'),
+                  'connectionMode': 'ssh',
+                },
+              }),
+            );
+            check(label, result, 'ok');
+            expectStep(label, result, 'protocol', 'ok');
+          }
+        }
         if (tunnelExpected == 'ok') {
           check(
             'túnel $name (puerto cerrado)',
