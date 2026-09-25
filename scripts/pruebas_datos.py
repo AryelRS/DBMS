@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Bases desechables para probar en el teléfono la manipulación de datos.
+
+Levanta PostgreSQL 16 y MariaDB 11.4 en Docker, con datos en tmpfs y
+contraseñas aleatorias que solo existen en `$XDG_RUNTIME_DIR` (0600) mientras
+los contenedores viven. Los puertos se publican en 127.0.0.1 del equipo y
+`adb reverse` los expone como 127.0.0.1 del teléfono, sin abrirlos a la red.
+
+La configuración se entrega igual que en `secretos_pruebas.py`: por
+`adb exec-in` + `run-as` al almacenamiento privado de la app depurable, y la
+prueba `integration_test/datos_real_test.dart` la borra al leerla.
+
+Uso:
+  scripts/pruebas_datos.py iniciar                 # crea contenedores y datos
+  scripts/pruebas_datos.py ejecutar -d <id> [--sin-reinstalar] [-- args de flutter test]
+  scripts/pruebas_datos.py sql pg|maria            # consola en el contenedor
+  scripts/pruebas_datos.py detener                 # elimina contenedores y estado
+"""
+import argparse
+import json
+import os
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+APP = "dev.aryel.dbms"
+DEVICE_FILE = "files/prueba_datos.json"
+ROOT = Path(__file__).resolve().parent.parent
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+STATE = RUNTIME / "dbms-pruebas-datos.json"
+PG = {"name": "dbms-prueba-pg", "image": "postgres:16", "port": 55432}
+MARIA = {"name": "dbms-prueba-maria", "image": "mariadb:11.4", "port": 53306}
+
+PG_SEED = """
+CREATE SCHEMA ventas;
+CREATE TABLE ventas.clientes (
+  id bigserial PRIMARY KEY,
+  nombre text NOT NULL,
+  email varchar(120) UNIQUE,
+  activo boolean NOT NULL DEFAULT true,
+  saldo numeric(12,2) DEFAULT 0,
+  alta date DEFAULT DATE '2026-01-01',
+  ficha jsonb,
+  codigo uuid,
+  nota text
+);
+COMMENT ON TABLE ventas.clientes IS 'Clientes de prueba';
+INSERT INTO ventas.clientes (nombre, email, activo, saldo, alta, ficha, codigo, nota)
+SELECT 'Cliente ' || lpad(n::text, 3, '0'), 'c' || n || '@ejemplo.test', n % 3 <> 0,
+       n * 10.5, DATE '2026-01-01' + n, jsonb_build_object('n', n),
+       ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
+       CASE WHEN n % 5 = 0 THEN NULL WHEN n = 7 THEN '100%_seguro' ELSE 'nota ' || n END
+FROM generate_series(1, 60) AS n;
+CREATE TABLE ventas.pedidos (
+  id serial PRIMARY KEY,
+  cliente_id bigint NOT NULL REFERENCES ventas.clientes(id),
+  total numeric(10,2) NOT NULL,
+  creado timestamp NOT NULL DEFAULT TIMESTAMP '2026-02-01 10:00:00'
+);
+CREATE INDEX pedidos_cliente_idx ON ventas.pedidos (cliente_id);
+INSERT INTO ventas.pedidos (cliente_id, total) SELECT n, n * 3 FROM generate_series(1, 10) AS n;
+CREATE TABLE ventas.lineas (
+  pedido_id int REFERENCES ventas.pedidos(id) ON DELETE CASCADE,
+  linea int,
+  producto text NOT NULL,
+  PRIMARY KEY (pedido_id, linea)
+);
+INSERT INTO ventas.lineas VALUES (1, 1, 'Lápiz'), (1, 2, 'Goma'), (2, 1, 'Cuaderno');
+CREATE TABLE ventas.registro (momento timestamp, texto text);
+INSERT INTO ventas.registro VALUES (TIMESTAMP '2026-03-01 00:00:00', 'sin clave primaria');
+CREATE TABLE ventas."Productos Especiales" ("Código" text PRIMARY KEY, "Precio Unitario" numeric(8,2));
+INSERT INTO ventas."Productos Especiales" VALUES ('A"1', 1.50), ('B;2', 2.25);
+CREATE VIEW ventas.clientes_activos AS SELECT id, nombre FROM ventas.clientes WHERE activo;
+CREATE TABLE public.notas (id int PRIMARY KEY, texto text);
+INSERT INTO public.notas VALUES (1, 'esquema public');
+"""
+
+MARIA_SEED = """
+CREATE TABLE clientes (
+  id bigint AUTO_INCREMENT PRIMARY KEY,
+  nombre varchar(80) NOT NULL,
+  email varchar(120) UNIQUE,
+  activo boolean NOT NULL DEFAULT true,
+  saldo decimal(12,2) DEFAULT 0,
+  alta date DEFAULT '2026-01-01',
+  ficha json,
+  nota text
+) COMMENT='Clientes de prueba';
+INSERT INTO clientes (nombre, email, activo, saldo, alta, ficha, nota)
+WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 60)
+SELECT CONCAT('Cliente ', LPAD(n, 3, '0')), CONCAT('c', n, '@ejemplo.test'), n % 3 <> 0,
+       n * 10.5, DATE_ADD('2026-01-01', INTERVAL n DAY), JSON_OBJECT('n', n),
+       CASE WHEN n % 5 = 0 THEN NULL WHEN n = 7 THEN '100%_seguro' ELSE CONCAT('nota ', n) END
+FROM s;
+CREATE TABLE pedidos (
+  id int AUTO_INCREMENT PRIMARY KEY,
+  cliente_id bigint NOT NULL,
+  total decimal(10,2) NOT NULL,
+  creado datetime NOT NULL DEFAULT '2026-02-01 10:00:00',
+  CONSTRAINT pedidos_cliente_fk FOREIGN KEY (cliente_id) REFERENCES clientes(id)
+);
+INSERT INTO pedidos (cliente_id, total)
+WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 10) SELECT n, n * 3 FROM s;
+CREATE TABLE lineas (
+  pedido_id int, linea int, producto varchar(80) NOT NULL,
+  PRIMARY KEY (pedido_id, linea),
+  CONSTRAINT lineas_pedido_fk FOREIGN KEY (pedido_id) REFERENCES pedidos(id) ON DELETE CASCADE
+);
+INSERT INTO lineas VALUES (1, 1, 'Lápiz'), (1, 2, 'Goma'), (2, 1, 'Cuaderno');
+CREATE TABLE registro (momento datetime, texto text);
+INSERT INTO registro VALUES ('2026-03-01 00:00:00', 'sin clave primaria');
+CREATE TABLE `Productos Especiales` (`Código` varchar(20) PRIMARY KEY, `Precio Unitario` decimal(8,2));
+INSERT INTO `Productos Especiales` VALUES ('A`1', 1.50), ('B;2', 2.25);
+CREATE VIEW clientes_activos AS SELECT id, nombre FROM clientes WHERE activo;
+"""
+
+
+def _run(*command: str, data: bytes | None = None, check: bool = True) -> subprocess.CompletedProcess:
+    result = subprocess.run(command, input=data, capture_output=True)
+    if check and result.returncode != 0:
+        # Nunca se imprime la orden: puede llevar contraseñas en el entorno.
+        sys.exit(f"Falló {command[0]} {command[1]}: {result.stderr.decode(errors='replace').strip()[-800:]}")
+    return result
+
+
+def _write_state(state: dict) -> None:
+    fd = os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump(state, handle)
+
+
+def _load_state() -> dict:
+    if not STATE.exists():
+        sys.exit("No hay bases de prueba activas. Ejecuta primero «iniciar».")
+    return json.loads(STATE.read_text())
+
+
+def _wait(check: list[str], label: str) -> None:
+    for _ in range(90):
+        if subprocess.run(check, capture_output=True).returncode == 0:
+            return
+        time.sleep(1)
+    sys.exit(f"{label} no quedó lista en 90 s.")
+
+
+def command_start(_args) -> None:
+    command_stop(None, quiet=True)
+    state = {
+        "pg": {"password": secrets.token_urlsafe(18), "port": PG["port"]},
+        "maria": {"password": secrets.token_urlsafe(18), "port": MARIA["port"]},
+    }
+    _write_state(state)
+    _run(
+        "docker", "run", "-d", "--rm", "--name", PG["name"], "--memory", "384m",
+        "--tmpfs", "/var/lib/postgresql/data", "-p", f"127.0.0.1:{PG['port']}:5432",
+        "-e", "POSTGRES_USER=dbms_app", "-e", "POSTGRES_DB=dbms_datos",
+        "-e", f"POSTGRES_PASSWORD={state['pg']['password']}", PG["image"],
+    )
+    _run(
+        "docker", "run", "-d", "--rm", "--name", MARIA["name"], "--memory", "512m",
+        "--tmpfs", "/var/lib/mysql", "-p", f"127.0.0.1:{MARIA['port']}:3306",
+        "-e", f"MARIADB_ROOT_PASSWORD={secrets.token_urlsafe(18)}",
+        "-e", "MARIADB_DATABASE=dbms_datos", "-e", "MARIADB_USER=dbms_app",
+        "-e", f"MARIADB_PASSWORD={state['maria']['password']}", MARIA["image"],
+        "--innodb-buffer-pool-size=64M", "--character-set-server=utf8mb4",
+        "--collation-server=utf8mb4_unicode_ci",
+    )
+    _wait(["docker", "exec", PG["name"], "pg_isready", "-U", "dbms_app", "-d", "dbms_datos", "-h", "127.0.0.1"], "PostgreSQL")
+    # El script de arranque de la imagen reinicia el servidor; se espera a la conexión TCP estable.
+    time.sleep(2)
+    _wait(["docker", "exec", PG["name"], "pg_isready", "-U", "dbms_app", "-d", "dbms_datos", "-h", "127.0.0.1"], "PostgreSQL")
+    _run("docker", "exec", "-i", PG["name"], "psql", "-v", "ON_ERROR_STOP=1", "-q",
+         "-U", "dbms_app", "-d", "dbms_datos", data=PG_SEED.encode())
+    _wait(["docker", "exec", MARIA["name"], "healthcheck.sh", "--connect", "--innodb_initialized"], "MariaDB")
+    _run("docker", "exec", "-i", "-e", f"MYSQL_PWD={state['maria']['password']}", MARIA["name"],
+         "mariadb", "-u", "dbms_app", "dbms_datos", data=MARIA_SEED.encode())
+    print(f"PostgreSQL 16 en 127.0.0.1:{PG['port']} y MariaDB 11.4 en 127.0.0.1:{MARIA['port']} (base dbms_datos, usuario dbms_app).")
+    print(f"Contraseñas aleatorias en {STATE} (0600); desaparecen con «detener».")
+
+
+def command_sql(args) -> None:
+    state = _load_state()
+    if args.motor == "pg":
+        os.execvp("docker", ["docker", "exec", "-it", PG["name"], "psql", "-U", "dbms_app", "-d", "dbms_datos"])
+    os.execvp("docker", ["docker", "exec", "-it", "-e", f"MYSQL_PWD={state['maria']['password']}",
+                         MARIA["name"], "mariadb", "-u", "dbms_app", "dbms_datos"])
+
+
+def _adb(device: str, *args: str, data: bytes | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["adb", "-s", device, *args], input=data, capture_output=True)
+
+
+def _install_debug_app(device: str) -> None:
+    subprocess.run(["flutter", "build", "apk", "--debug"], cwd=ROOT, check=True)
+    apk = ROOT / "build/app/outputs/flutter-apk/app-debug.apk"
+    result = _adb(device, "install", "-r", str(apk))
+    if result.returncode != 0:
+        sys.exit(f"No se pudo instalar el APK: {result.stderr.decode().strip()}")
+
+
+def command_run(args) -> None:
+    state = _load_state()
+    config = {
+        "pg": {"host": "127.0.0.1", "puerto": state["pg"]["port"], "base": "dbms_datos",
+               "usuario": "dbms_app", "contrasena": state["pg"]["password"]},
+        "maria": {"host": "127.0.0.1", "puerto": state["maria"]["port"], "base": "dbms_datos",
+                  "usuario": "dbms_app", "contrasena": state["maria"]["password"]},
+    }
+    for motor in ("pg", "maria"):
+        port = str(state[motor]["port"])
+        if _adb(args.device, "reverse", f"tcp:{port}", f"tcp:{port}").returncode != 0:
+            sys.exit("No se pudo configurar adb reverse.")
+    if not _adb(args.device, "shell", "pm", "path", APP).stdout.strip():
+        _install_debug_app(args.device)
+    pushed = _adb(
+        args.device, "exec-in",
+        f"run-as {APP} sh -c 'mkdir -p files && umask 077 && cat > {DEVICE_FILE}'",
+        data=json.dumps(config).encode(),
+    )
+    if pushed.returncode != 0:
+        sys.exit(f"No se pudo entregar la configuración con run-as: {pushed.stderr.decode().strip()}")
+    try:
+        command = ["flutter", "test", "integration_test/datos_real_test.dart", "-d", args.device, *args.flutter]
+        code = subprocess.run(command, cwd=ROOT).returncode
+    finally:
+        _adb(args.device, "shell", "run-as", APP, "rm", "-f", DEVICE_FILE)
+        for motor in ("pg", "maria"):
+            _adb(args.device, "reverse", "--remove", f"tcp:{state[motor]['port']}")
+    if not args.sin_reinstalar:
+        _install_debug_app(args.device)
+    sys.exit(code)
+
+
+def command_stop(_args, quiet: bool = False) -> None:
+    for spec in (PG, MARIA):
+        subprocess.run(["docker", "rm", "-f", spec["name"]], capture_output=True)
+    if STATE.exists():
+        STATE.unlink()
+    if not quiet:
+        print("Contenedores y estado eliminados.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Bases desechables para pruebas de datos en dispositivo.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("iniciar").set_defaults(func=command_start)
+    commands.add_parser("detener").set_defaults(func=command_stop)
+    sql = commands.add_parser("sql")
+    sql.add_argument("motor", choices=["pg", "maria"])
+    sql.set_defaults(func=command_sql)
+    run = commands.add_parser("ejecutar")
+    run.add_argument("-d", "--device", required=True, help="identificador de adb")
+    run.add_argument("--sin-reinstalar", action="store_true", help="no reinstalar la app normal al terminar")
+    run.add_argument("flutter", nargs=argparse.REMAINDER, help="argumentos adicionales tras «--»")
+    run.set_defaults(func=command_run)
+    args = parser.parse_args()
+    if getattr(args, "flutter", None) and args.flutter[0] == "--":
+        args.flutter = args.flutter[1:]
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
