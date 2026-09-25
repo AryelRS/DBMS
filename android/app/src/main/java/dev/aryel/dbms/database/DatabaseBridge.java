@@ -20,6 +20,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -65,6 +66,7 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
             case "diagnostics": diagnostics(call); break;
             case "tableTransaction": tableTransaction(call); break;
             case "query": query(call); break;
+            case "script": script(call); break;
             case "redis": redis(call); break;
             case "mongo": mongo(call); break;
             case "etcd": etcd(call); break;
@@ -97,6 +99,9 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
     private final ExecutorService storageExecutor = Executors.newSingleThreadExecutor();
     private final DirectJdbcConnectionPool jdbcPool = new DirectJdbcConnectionPool();
     private final DirectJdbcQueryRunner queryRunner = new DirectJdbcQueryRunner(jdbcPool);
+    // Los scripts usan una conexión dedicada (nunca el grupo): su estado de sesión
+    // (search_path, transacciones) no debe filtrarse a otra petición.
+    private final DirectJdbcScriptRunner scriptRunner = new DirectJdbcScriptRunner();
 
     private DirectConnectionStore store() {
         return new DirectConnectionStore(getContext());
@@ -433,6 +438,39 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
         });
     }
 
+    /**
+     * Ejecuta un script de varias sentencias con una conexión dedicada. La seguridad
+     * se evalúa por completo antes de abrir la conexión: en modo de solo lectura
+     * cualquier sentencia de escritura rechaza el script entero.
+     */
+    public void script(DatabaseCall call) {
+        run(call, () -> {
+            JSONObject config = requiredConfig(call.getString("connectionId"));
+            List<String> statements = DirectJdbcScriptRunner.parseStatements(call.getArray("statements"));
+            boolean readOnly = call.getBoolean("readOnly", true);
+            boolean transaction = call.getBoolean("transaction", false);
+            DirectJdbcScriptRunner.assertScriptAllowed(
+                    config.optBoolean("readOnly", false),
+                    config.optBoolean("isProduction", false),
+                    config.optString("name"),
+                    readOnly,
+                    transaction,
+                    statements,
+                    call.getBoolean("confirmedWrite", false),
+                    call.getString("productionConfirmation", ""));
+            return scriptRunner.execute(
+                    config,
+                    call.getString("database", ""),
+                    call.getString("schema", ""),
+                    statements,
+                    call.getString("executionId", ""),
+                    readOnly,
+                    transaction,
+                    call.getBoolean("stopOnError", true),
+                    call.getInt("pageSize", 100));
+        });
+    }
+
     public void redis(DatabaseCall call) {
         run(call, () -> {
             JSONObject config = requiredConfig(call.getString("connectionId"));
@@ -471,7 +509,11 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
     }
 
     public void cancel(DatabaseCall call) {
-        run(call, () -> queryRunner.cancel(call.getString("executionId")));
+        run(call, () -> {
+            boolean queryCancelled = queryRunner.cancel(call.getString("executionId")).optBoolean("cancelled", false);
+            boolean scriptCancelled = scriptRunner.cancel(call.getString("executionId"));
+            return new BridgeObject().put("cancelled", queryCancelled || scriptCancelled);
+        });
     }
 
     public void close() {

@@ -42,10 +42,13 @@ final class DirectJdbcQueryRunner {
         offset = Math.max(0, Math.min(500, offset));
         pageSize = Math.max(1, Math.min(500, pageSize));
         long started = System.nanoTime();
+        boolean applySchema = "postgres".equals(config.optString("dbType"))
+                && schema != null && !schema.trim().isEmpty();
         try (Connection connection = readOnly
                 ? pool.borrow(config, database)
                 : DirectJdbcConnectionFactory.open(config, database)) {
             connection.setReadOnly(readOnly);
+            if (applySchema) setSearchPath(connection, schema.trim());
             try (Statement statement = parameters == null ? connection.createStatement()
                     : connection.prepareStatement(sql)) {
                 statement.setQueryTimeout(Math.max(1, config.optInt("queryTimeoutSecs", 60)));
@@ -94,7 +97,33 @@ final class DirectJdbcQueryRunner {
                         .put("has_more", hasMore);
             } finally {
                 if (executionId != null) runningStatements.remove(executionId);
+                // El search_path modificado no debe filtrarse a otra petición que reutilice
+                // esta conexión del grupo; si no se puede restaurar, se descarta en vez de
+                // devolverla al grupo con estado de sesión contaminado.
+                if (applySchema) restoreSchema(connection);
             }
+        }
+    }
+
+    /**
+     * {@code Connection.setSchema} (JDBC 4.1) no está disponible en el android.jar de
+     * compilación; se fija {@code search_path} con una sentencia parametrizada. El
+     * esquema viaja como parámetro y {@code quote_ident} lo cita en el servidor, sin
+     * concatenar SQL con el valor.
+     */
+    private static void setSearchPath(Connection connection, String schema) throws Exception {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT set_config('search_path', quote_ident(?), false)")) {
+            statement.setString(1, schema);
+            statement.execute();
+        }
+    }
+
+    private static void restoreSchema(Connection connection) {
+        try (Statement reset = connection.createStatement()) {
+            reset.execute("RESET search_path");
+        } catch (Exception error) {
+            DirectJdbcConnectionPool.discard(connection);
         }
     }
 
@@ -115,7 +144,8 @@ final class DirectJdbcQueryRunner {
         return new BridgeObject().put("cancelled", statement != null);
     }
 
-    private Object jsonValue(Object value) throws Exception {
+    /** Empaqueta un valor JDBC para cruzar el canal; reutilizado por DirectJdbcScriptRunner. */
+    static Object jsonValue(Object value) throws Exception {
         if (value == null) return JSONObject.NULL;
         if (value instanceof byte[]) return "base64:" + Base64.getEncoder().encodeToString((byte[]) value);
         if (value instanceof Blob) {

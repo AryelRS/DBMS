@@ -16,7 +16,10 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.Arrays;
@@ -28,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.KeyPair;
 
+import org.json.JSONObject;
 import org.junit.Test;
 
 public class DatabaseBridgeTest {
@@ -301,6 +305,189 @@ public class DatabaseBridgeTest {
 
         pool.closeAll();
         assertEquals(1, physicalCloses.get());
+    }
+
+    @Test
+    public void poolDiscardClosesThePhysicalConnectionInsteadOfReturningItToTheIdlePool() throws Exception {
+        AtomicInteger physicalCloses = new AtomicInteger();
+        Connection physical = (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "isClosed": return physicalCloses.get() > 0;
+                        case "getAutoCommit": return true;
+                        case "close": physicalCloses.incrementAndGet(); return null;
+                        default: return null;
+                    }
+                });
+        AtomicInteger opens = new AtomicInteger();
+        DirectJdbcConnectionPool pool = new DirectJdbcConnectionPool((config, database) -> {
+            opens.incrementAndGet();
+            return physical;
+        });
+
+        Connection borrowed = pool.borrowForTesting("connection-2:dbx");
+        DirectJdbcConnectionPool.discard(borrowed);
+        borrowed.close();
+        assertEquals(1, physicalCloses.get());
+
+        // Al no haberse devuelto al grupo, un segundo préstamo abre una conexión nueva.
+        Connection second = pool.borrowForTesting("connection-2:dbx");
+        second.close();
+        assertEquals(2, opens.get());
+    }
+
+    @Test
+    public void poolDiscardIsANoOpForAConnectionThatDoesNotComeFromThisPool() {
+        Connection notPooled = (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> null);
+        // No debe lanzar ni afectar a una conexión ajena al grupo.
+        DirectJdbcConnectionPool.discard(notPooled);
+        DirectJdbcConnectionPool.discard(null);
+    }
+
+    @Test
+    public void postgresQueriesWithSchemaSetSearchPathBeforeExecutingAndResetItAfterwards() throws Exception {
+        List<String> preparedSqlCalls = new java.util.ArrayList<>();
+        List<Object> boundSchemas = new java.util.ArrayList<>();
+        List<Object> executedSql = new java.util.ArrayList<>();
+        Statement mainStatement = (Statement) Proxy.newProxyInstance(
+                Statement.class.getClassLoader(), new Class<?>[]{Statement.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "execute":
+                            executedSql.add(args[0]);
+                            return !"RESET search_path".equals(args[0]);
+                        case "getResultSet": return emptyResultSet();
+                        case "getUpdateCount": return 0;
+                        default: return null;
+                    }
+                });
+        PreparedStatement preparedStatement = (PreparedStatement) Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(), new Class<?>[]{PreparedStatement.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "setString": boundSchemas.add(args[1]); return null;
+                        case "execute": return true;
+                        default: return null;
+                    }
+                });
+        Connection physical = (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "isClosed": return false;
+                        case "getAutoCommit": return true;
+                        case "createStatement": return mainStatement;
+                        case "prepareStatement": preparedSqlCalls.add((String) args[0]); return preparedStatement;
+                        default: return null;
+                    }
+                });
+        DirectJdbcConnectionPool pool = new DirectJdbcConnectionPool((config, database) -> physical);
+        DirectJdbcQueryRunner runner = new DirectJdbcQueryRunner(pool);
+        JSONObject config = new JSONObject().put("dbType", "postgres");
+
+        runner.execute(config, "midb", "ventas", "SELECT 1", "", 0, 50, true, null);
+
+        assertEquals(1, preparedSqlCalls.size());
+        assertTrue(preparedSqlCalls.get(0).contains("set_config"));
+        assertTrue(preparedSqlCalls.get(0).contains("quote_ident"));
+        assertEquals(Arrays.asList("ventas"), boundSchemas);
+        assertTrue(executedSql.contains("SELECT 1"));
+        assertTrue(executedSql.contains("RESET search_path"));
+    }
+
+    @Test
+    public void mysqlQueriesWithSchemaNeverSetSearchPath() throws Exception {
+        Statement mainStatement = (Statement) Proxy.newProxyInstance(
+                Statement.class.getClassLoader(), new Class<?>[]{Statement.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "execute": return true;
+                        case "getResultSet": return emptyResultSet();
+                        default: return null;
+                    }
+                });
+        AtomicInteger prepareCalls = new AtomicInteger();
+        Connection physical = (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "isClosed": return false;
+                        case "getAutoCommit": return true;
+                        case "createStatement": return mainStatement;
+                        case "prepareStatement": prepareCalls.incrementAndGet(); return null;
+                        default: return null;
+                    }
+                });
+        DirectJdbcConnectionPool pool = new DirectJdbcConnectionPool((config, database) -> physical);
+        DirectJdbcQueryRunner runner = new DirectJdbcQueryRunner(pool);
+        JSONObject config = new JSONObject().put("dbType", "mysql");
+
+        runner.execute(config, "midb", "ventas", "SELECT 1", "", 0, 50, true, null);
+
+        assertEquals(0, prepareCalls.get());
+    }
+
+    @Test
+    public void postgresQueryDiscardsThePooledConnectionWhenSearchPathCannotBeRestored() throws Exception {
+        Statement mainStatement = (Statement) Proxy.newProxyInstance(
+                Statement.class.getClassLoader(), new Class<?>[]{Statement.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "execute":
+                            if ("RESET search_path".equals(args[0])) throw new SQLException("conexión interrumpida");
+                            return true;
+                        case "getResultSet": return emptyResultSet();
+                        default: return null;
+                    }
+                });
+        PreparedStatement preparedStatement = (PreparedStatement) Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(), new Class<?>[]{PreparedStatement.class},
+                (proxy, method, args) -> method.getName().equals("execute") ? true : null);
+        AtomicInteger opens = new AtomicInteger();
+        AtomicInteger physicalCloses = new AtomicInteger();
+        Connection physical = (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "isClosed": return physicalCloses.get() > 0;
+                        case "getAutoCommit": return true;
+                        case "createStatement": return mainStatement;
+                        case "prepareStatement": return preparedStatement;
+                        case "close": physicalCloses.incrementAndGet(); return null;
+                        default: return null;
+                    }
+                });
+        DirectJdbcConnectionPool pool = new DirectJdbcConnectionPool((config, database) -> {
+            opens.incrementAndGet();
+            return physical;
+        });
+        DirectJdbcQueryRunner runner = new DirectJdbcQueryRunner(pool);
+        JSONObject config = new JSONObject().put("dbType", "postgres");
+
+        runner.execute(config, "midb", "ventas", "SELECT 1", "", 0, 50, true, null);
+        assertEquals(1, opens.get());
+
+        // La conexión no se devolvió al grupo: un segundo préstamo abre otra física.
+        pool.borrow(config, "midb").close();
+        assertEquals(2, opens.get());
+        assertEquals(1, physicalCloses.get());
+    }
+
+    private static ResultSet emptyResultSet() {
+        ResultSetMetaData metadata = (ResultSetMetaData) Proxy.newProxyInstance(
+                ResultSetMetaData.class.getClassLoader(), new Class<?>[]{ResultSetMetaData.class},
+                (proxy, method, args) -> method.getName().equals("getColumnCount") ? 0 : null);
+        return (ResultSet) Proxy.newProxyInstance(
+                ResultSet.class.getClassLoader(), new Class<?>[]{ResultSet.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("getMetaData")) return metadata;
+                    if (method.getName().equals("next")) return false;
+                    return null;
+                });
     }
 
     @Test

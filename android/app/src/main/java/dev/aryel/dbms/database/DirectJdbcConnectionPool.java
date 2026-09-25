@@ -60,39 +60,67 @@ final class DirectJdbcConnectionPool {
     private Connection borrow(String key, JSONObject config, String database) throws Exception {
         Connection connection = take(key);
         if (connection == null) connection = opener.open(config, database);
-        Connection physical = connection;
+        BorrowedConnectionHandler handler = new BorrowedConnectionHandler(key, connection);
         return (Connection) Proxy.newProxyInstance(
                 Connection.class.getClassLoader(),
                 new Class<?>[]{Connection.class},
-                new java.lang.reflect.InvocationHandler() {
-                    private boolean released;
-                    private boolean reusable = true;
+                handler);
+    }
 
-                    @Override
-                    public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
-                        String name = method.getName();
-                        if ("close".equals(name)) {
-                            if (!released) {
-                                released = true;
-                                if (reusable) release(key, physical);
-                                else closeQuietly(physical);
-                            }
-                            return null;
-                        }
-                        if ("isClosed".equals(name) && released) return true;
-                        if (released) throw new SQLException("La conexión se devolvió al grupo de conexiones");
-                        try {
-                            return method.invoke(physical, args);
-                        } catch (InvocationTargetException error) {
-                            Throwable cause = error.getCause();
-                            if (cause instanceof SQLException) {
-                                String state = ((SQLException) cause).getSQLState();
-                                if (state != null && state.startsWith("08")) reusable = false;
-                            }
-                            throw cause;
-                        }
-                    }
-                });
+    /**
+     * Marca una conexión prestada para cerrarse en vez de devolverse al grupo al
+     * llamar a {@code close()}. Útil cuando quien la usó dejó estado de sesión
+     * (por ejemplo {@code search_path}) que no pudo restaurar de forma segura.
+     * No hace nada si la conexión no proviene de este grupo.
+     */
+    static void discard(Connection borrowedConnection) {
+        if (borrowedConnection == null) return;
+        java.lang.reflect.InvocationHandler handler;
+        try {
+            handler = Proxy.getInvocationHandler(borrowedConnection);
+        } catch (IllegalArgumentException notAProxy) {
+            return;
+        }
+        if (handler instanceof BorrowedConnectionHandler) ((BorrowedConnectionHandler) handler).discard();
+    }
+
+    private final class BorrowedConnectionHandler implements java.lang.reflect.InvocationHandler {
+        private final String key;
+        private final Connection physical;
+        private boolean released;
+        private boolean reusable = true;
+
+        BorrowedConnectionHandler(String key, Connection physical) {
+            this.key = key;
+            this.physical = physical;
+        }
+
+        void discard() { reusable = false; }
+
+        @Override
+        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
+            String name = method.getName();
+            if ("close".equals(name)) {
+                if (!released) {
+                    released = true;
+                    if (reusable) release(key, physical);
+                    else closeQuietly(physical);
+                }
+                return null;
+            }
+            if ("isClosed".equals(name) && released) return true;
+            if (released) throw new SQLException("La conexión se devolvió al grupo de conexiones");
+            try {
+                return method.invoke(physical, args);
+            } catch (InvocationTargetException error) {
+                Throwable cause = error.getCause();
+                if (cause instanceof SQLException) {
+                    String state = ((SQLException) cause).getSQLState();
+                    if (state != null && state.startsWith("08")) reusable = false;
+                }
+                throw cause;
+            }
+        }
     }
 
     synchronized void closeAll() {
