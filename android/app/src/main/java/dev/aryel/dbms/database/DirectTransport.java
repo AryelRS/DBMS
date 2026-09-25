@@ -59,6 +59,7 @@ final class DirectTransport {
 
     static Route open(JSONObject config, String targetHost, int targetPort) throws Exception {
         if (config.optBoolean("sshEnabled", false)) {
+            assertSshIdentity(config);
             return openSsh(config, targetHost, targetPort);
         }
         if (config.optBoolean("proxyEnabled", false)) {
@@ -74,6 +75,13 @@ final class DirectTransport {
             return new Route("127.0.0.1", tunnel.localPort(), tunnel);
         }
         return new Route(targetHost, targetPort, () -> {});
+    }
+
+    static void assertSshIdentity(JSONObject config) {
+        if (config.optBoolean("sshEnabled", false) && config.optBoolean("isProduction", false)
+                && config.optString("sshHostKeyFingerprint").trim().isEmpty()) {
+            throw new IllegalArgumentException("Las conexiones SSH de producción requieren la huella SHA256 del servidor.");
+        }
     }
 
     private static Route openSsh(JSONObject config, String targetHost, int targetPort) throws Exception {

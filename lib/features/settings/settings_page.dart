@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../core/workspace.dart';
+import 'ssh_page.dart';
 import '../../core/widgets.dart';
 import '../../notifications/notifications_service.dart';
 
@@ -63,6 +64,23 @@ class _SettingsPageState extends State<SettingsPage> {
     children: [
       Text('Ajustes', style: Theme.of(context).textTheme.headlineMedium),
       const SizedBox(height: 20),
+      Card(
+        child: ListTile(
+          leading: const Icon(Icons.key_outlined),
+          title: const Text('Saltos y claves SSH'),
+          subtitle: const Text(
+            'Administrar servidores intermedios y claves cifradas',
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => SshPage(gateway: widget.workspace.gateway),
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 16),
       Card(
         child: Padding(
           padding: const EdgeInsets.all(20),

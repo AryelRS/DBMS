@@ -64,4 +64,14 @@ public class ConnectionSecurityTest {
         assertTrue(verified.verifyCertificate());
         assertTrue(verified.verifyPeerName());
     }
+    @Test
+    public void productionSshRequiresPinnedHostBeforeNetworkAccess() throws Exception {
+        JSONObject config = new JSONObject().put("sshEnabled", true).put("isProduction", true);
+        assertThrows(IllegalArgumentException.class, () -> DirectTransport.assertSshIdentity(config));
+        config.put("sshHostKeyFingerprint", "SHA256:referencia");
+        DirectTransport.assertSshIdentity(config);
+        config.remove("sshHostKeyFingerprint");
+        config.put("isProduction", false);
+        DirectTransport.assertSshIdentity(config);
+    }
 }

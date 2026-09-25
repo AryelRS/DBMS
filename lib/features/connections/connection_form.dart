@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/database_gateway.dart';
 import '../../core/widgets.dart';
+import '../settings/ssh_page.dart';
 import 'connection_options.dart';
 import 'connection_test_report.dart';
 
@@ -45,16 +46,63 @@ class _ConnectionFormState extends State<ConnectionForm> {
     ssl,
     widget.connection?['sslMode'] as String?,
   );
+  late bool sshEnabled = widget.connection?['sshEnabled'] == true;
+  late bool proxyEnabled = widget.connection?['proxyEnabled'] == true;
   late final connectTimeout = TextEditingController(
     text: '${widget.connection?['connectTimeoutSecs'] ?? 15}',
   );
+  bool get tlsEnabled =>
+      sslModesFor(dbType) == null ? ssl : sslMode != 'disable';
+  late String sshProfileId = widget.connection?['sshProfileId'] ?? '';
+  late final proxyHost = TextEditingController(
+    text: widget.connection?['proxyHost'] ?? '',
+  );
+  late final proxyPort = TextEditingController(
+    text: '${widget.connection?['proxyPort'] ?? 8080}',
+  );
+  late final proxyUsername = TextEditingController(
+    text: widget.connection?['proxyUsername'] ?? '',
+  );
+  final proxyPassword = TextEditingController();
+  final connectionString = TextEditingController();
   late final sslRootCert = TextEditingController(
     text: widget.connection?['sslRootCert'] as String? ?? '',
   );
-  bool get tlsEnabled =>
-      sslModesFor(dbType) == null ? ssl : sslMode != 'disable';
   bool get acceptsRootCert =>
       sslModesFor(dbType) != null && sslMode.startsWith('verify-');
+  List<Json> sshProfiles = [];
+  bool loadingProfiles = false;
+  String? profileError;
+  bool get hasUri =>
+      connectionString.text.trim().isNotEmpty ||
+      widget.connection?['hasConnectionString'] == true;
+  bool get supportsUri =>
+      ['mongodb', 'postgres', 'mysql', 'sqlserver'].contains(dbType);
+  bool get hasLegacySsh =>
+      widget.connection?['sshEnabled'] == true &&
+      (widget.connection?['sshProfileId'] ?? '') == '' &&
+      (widget.connection?['sshHost'] ?? '') != '';
+  @override
+  void initState() {
+    super.initState();
+    if (sshEnabled) loadProfiles();
+  }
+
+  Future<void> loadProfiles() async {
+    setState(() {
+      loadingProfiles = true;
+      profileError = null;
+    });
+    try {
+      final profiles = jsonList(await widget.gateway.call('listSshProfiles'));
+      if (mounted) setState(() => sshProfiles = profiles);
+    } catch (error) {
+      if (mounted) setState(() => profileError = error.toString());
+    } finally {
+      if (mounted) setState(() => loadingProfiles = false);
+    }
+  }
+
   bool busy = false;
   bool obscure = true;
   @override
@@ -67,6 +115,11 @@ class _ConnectionFormState extends State<ConnectionForm> {
       username,
       password,
       note,
+      proxyHost,
+      proxyPort,
+      proxyUsername,
+      proxyPassword,
+      connectionString,
       connectTimeout,
       sslRootCert,
     ]) {
@@ -93,12 +146,41 @@ class _ConnectionFormState extends State<ConnectionForm> {
     'sslRootCert': acceptsRootCert ? sslRootCert.text.trim() : '',
     'queryTimeoutSecs': widget.connection?['queryTimeoutSecs'] ?? 30,
     'keepaliveIntervalSecs': widget.connection?['keepaliveIntervalSecs'] ?? 0,
-    'sshEnabled': widget.connection?['sshEnabled'] ?? false,
-    'proxyEnabled': widget.connection?['proxyEnabled'] ?? false,
-    'connectionString': '',
+    'sshEnabled': sshEnabled,
+    'sshProfileId': sshEnabled ? sshProfileId : '',
+    'proxyEnabled': proxyEnabled,
+    'proxyHost': proxyHost.text.trim(),
+    'proxyPort': int.tryParse(proxyPort.text) ?? 8080,
+    'proxyUsername': proxyUsername.text.trim(),
+    'proxyPassword': proxyPassword.text,
+    'connectionString': connectionString.text.trim(),
   };
   Future<void> submit(bool test) async {
     if (!formKey.currentState!.validate()) return;
+    if (hasUri && (sshEnabled || proxyEnabled)) {
+      showMessage(
+        context,
+        'Las cadenas URI/JDBC no se combinan con túneles SSH o HTTP. Usa servidor y puerto.',
+      );
+      return;
+    }
+    if (sshEnabled && production) {
+      final matches = sshProfiles.where(
+        (profile) => profile['id'] == sshProfileId,
+      );
+      final fingerprint = sshProfileId.isEmpty && hasLegacySsh
+          ? (widget.connection?['sshHostKeyFingerprint'] as String?)
+          : (matches.isEmpty
+                ? null
+                : matches.first['hostKeyFingerprint'] as String?);
+      if (sshFingerprintError(fingerprint) != null) {
+        showMessage(
+          context,
+          'Producción requiere un salto con la huella SHA256 del servidor verificada.',
+        );
+        return;
+      }
+    }
     setState(() => busy = true);
     try {
       final response = await widget.gateway.call(
@@ -117,6 +199,9 @@ class _ConnectionFormState extends State<ConnectionForm> {
               : 'Conexión establecida',
         );
       } else {
+        password.clear();
+        proxyPassword.clear();
+        connectionString.clear();
         Navigator.pop(context, true);
       }
     } catch (error) {
@@ -153,7 +238,6 @@ class _ConnectionFormState extends State<ConnectionForm> {
         constraints: const BoxConstraints(maxWidth: 760),
         child: Form(
           key: formKey,
-          // Column construye todos los campos: la validación no omite los que están fuera de pantalla.
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Column(
@@ -204,7 +288,8 @@ class _ConnectionFormState extends State<ConnectionForm> {
                         labelText: 'Servidor',
                         hintText: 'db.ejemplo.com',
                       ),
-                      validator: requiredValue,
+                      validator: (value) =>
+                          hasUri ? null : requiredValue(value),
                     );
                     final portField = TextFormField(
                       controller: port,
@@ -286,6 +371,40 @@ class _ConnectionFormState extends State<ConnectionForm> {
                     ),
                   ),
                 ),
+                if (supportsUri) ...[
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: connectionString,
+                    enabled: !busy,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      labelText: dbType == 'mongodb'
+                          ? 'URI MongoDB (opcional)'
+                          : 'Cadena JDBC (opcional)',
+                      helperMaxLines: 4,
+                      helperText:
+                          widget.connection?['hasConnectionString'] == true
+                          ? 'Vacía conserva la cadena cifrada guardada. La cadena tiene prioridad sobre servidor y puerto.'
+                          : 'Se guarda cifrada. Tiene prioridad sobre servidor y puerto; no admite túneles SSH/HTTP.',
+                    ),
+                    validator: (value) {
+                      if (value == null || value.trim().isEmpty) return null;
+                      final raw = value.trim();
+                      final prefixes = dbType == 'mongodb'
+                          ? ['mongodb://', 'mongodb+srv://']
+                          : dbType == 'postgres'
+                          ? ['jdbc:postgresql:']
+                          : dbType == 'mysql'
+                          ? ['jdbc:mariadb:', 'jdbc:mysql:']
+                          : ['jdbc:jtds:sqlserver:'];
+                      return prefixes.any(raw.startsWith)
+                          ? null
+                          : 'El prefijo no corresponde al motor seleccionado.';
+                    },
+                  ),
+                ],
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: note,
@@ -430,9 +549,146 @@ class _ConnectionFormState extends State<ConnectionForm> {
                   ),
                 ],
                 const SizedBox(height: 16),
-                const Text(
-                  'La edición de túneles SSH, proxies y cadenas URI se incorporará en una fase posterior.',
+                Text(
+                  'Transportes',
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Túnel SSH'),
+                  value: sshEnabled,
+                  onChanged: busy
+                      ? null
+                      : (value) {
+                          setState(() => sshEnabled = value);
+                          if (value) loadProfiles();
+                        },
+                ),
+                if (sshEnabled) ...[
+                  if (loadingProfiles) const LinearProgressIndicator(),
+                  if (profileError != null) Text(profileError!),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('ssh-$sshProfileId-${sshProfiles.length}'),
+                    isExpanded: true,
+                    initialValue:
+                        sshProfiles.any(
+                          (profile) => profile['id'] == sshProfileId,
+                        )
+                        ? sshProfileId
+                        : '',
+                    decoration: const InputDecoration(
+                      labelText: 'Salto SSH guardado',
+                    ),
+                    items: [
+                      DropdownMenuItem(
+                        value: '',
+                        child: Text(
+                          hasLegacySsh
+                              ? 'Conservar SSH de esta conexión'
+                              : 'Selecciona un salto',
+                        ),
+                      ),
+                      ...sshProfiles.map(
+                        (profile) => DropdownMenuItem(
+                          value: profile['id'] as String,
+                          child: Text(
+                            '${profile['name']}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                    validator: (value) =>
+                        (value == null || value.isEmpty) && !hasLegacySsh
+                        ? 'Selecciona un salto SSH.'
+                        : null,
+                    onChanged: busy || loadingProfiles
+                        ? null
+                        : (value) => setState(() => sshProfileId = value!),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Producción requiere la huella SHA256 del servidor. La conexión referencia el salto sin copiar sus credenciales.',
+                  ),
+                  TextButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            await Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    SshPage(gateway: widget.gateway),
+                              ),
+                            );
+                            if (mounted) await loadProfiles();
+                          },
+                    icon: const Icon(Icons.key_outlined),
+                    label: const Text('Administrar saltos y claves'),
+                  ),
+                ],
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Proxy HTTP CONNECT'),
+                  value: proxyEnabled,
+                  onChanged: busy
+                      ? null
+                      : (value) => setState(() => proxyEnabled = value),
+                ),
+                if (proxyEnabled) ...[
+                  const Text(
+                    'El proxy debe admitir CONNECT. El proxy por sí solo no cifra la conexión; utiliza TLS en redes no confiables.',
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: proxyHost,
+                    enabled: !busy,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Servidor del proxy',
+                    ),
+                    validator: requiredValue,
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: proxyPort,
+                    enabled: !busy,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Puerto del proxy',
+                    ),
+                    validator: (value) {
+                      final number = int.tryParse(value ?? '');
+                      return number == null || number < 1 || number > 65535
+                          ? 'Puerto entre 1 y 65535'
+                          : null;
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: proxyUsername,
+                    enabled: !busy,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Usuario del proxy (opcional)',
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: proxyPassword,
+                    enabled: !busy,
+                    obscureText: true,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: 'Contraseña del proxy',
+                      helperMaxLines: 3,
+                      helperText: widget.connection?['hasProxyPassword'] == true
+                          ? 'Vacía conserva la contraseña guardada.'
+                          : null,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 24),
                 if (busy) const LinearProgressIndicator(),
                 const SizedBox(height: 12),
