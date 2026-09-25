@@ -1,0 +1,5 @@
+# Copia a pushwoosh.properties (ignorado por Git).
+# Código público de aplicación Pushwoosh, formato XXXXX-XXXXX.
+appId=
+# Token de dispositivo, nunca un token de servidor para enviar mensajes.
+deviceApiToken=
