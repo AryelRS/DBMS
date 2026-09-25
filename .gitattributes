@@ -1,0 +1,3 @@
+# Normaliza texto y conserva finales adecuados para el lanzador de Windows.
+* text=auto
+*.bat text eol=crlf

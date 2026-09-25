@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Audita las dependencias reales del APK, incluidas las transitivas.
 set -euo pipefail
+if ! command -v rg >/dev/null 2>&1; then
+  echo 'Instala ripgrep (rg) para auditar las dependencias.' >&2
+  exit 1
+fi
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 report="$(mktemp)"
 trap 'rm -f "$report"' EXIT

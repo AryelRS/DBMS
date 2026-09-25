@@ -11,3 +11,6 @@ key.properties
 **/*.jks
 
 /build/
+
+# Caché local del compilador Kotlin.
+.kotlin/
