@@ -1,48 +1,89 @@
-# DBMS para Flutter
+# DBMS
 
-Migración de [Mobile DB Manager](https://github.com/CoolBanHub/mobile-db-manager) a Flutter para Android, con interfaces en español adaptables a móvil y tableta. El proyecto comenzó como repositorio local; el remoto `origin` fue configurado posteriormente desde el entorno del usuario. Esta entrega no realiza publicaciones.
+Administrador de bases de datos para Android, escrito en Flutter, en español y adaptado a móvil y tableta. Conecta **directamente desde el dispositivo** con PostgreSQL, MySQL/MariaDB, SQL Server, Redis, MongoDB y etcd, sin servidor intermediario y sin Google Play Services.
 
-La aplicación conecta directamente con las bases de datos desde Android, sin servidor intermediario propio. El objetivo abarca PostgreSQL, MySQL/MariaDB, SQL Server, Redis, MongoDB y etcd. La migración es incremental: consulta la [matriz de paridad](docs/PARIDAD.md) para distinguir funciones disponibles y pendientes.
+Es una migración de [Mobile DB Manager](https://github.com/CoolBanHub/mobile-db-manager) bajo licencia Apache 2.0. La [matriz de paridad](docs/PARIDAD.md) distingue lo disponible, lo comprobado en dispositivo y lo pendiente.
 
-La primera implementación incluye catálogo y formulario de conexiones, búsqueda y favoritos, consultas SQL con cancelación e historial, consultas guardadas y exploración de metadatos, claves o documentos según el motor. La edición avanzada y varias herramientas del original siguen pendientes. El APK compila; las conexiones a servidores reales y las pruebas en dispositivos físicos todavía no se han realizado.
+## Funciones
 
-No se incorpora Firebase ni Google Play Services. Las notificaciones se preparan mediante Pushwoosh y transporte Huawei HMS; la configuración y los límites en dispositivos sin HMS se explican en [notificaciones](docs/NOTIFICACIONES.md). Los repositorios de compilación de Google no implican dependencia de sus servicios en el dispositivo.
+- **Conexiones:**
+  - catálogo con favoritos y búsqueda;
+  - protección de solo lectura y confirmación de producción, impuestas en Android.
+- **Métodos de conexión:**
+  - TCP directo, por Internet o red local;
+  - túnel SSH;
+  - proxy HTTP CONNECT con autenticación.
+- **TLS por motor:**
+  - PostgreSQL: `disable`, `prefer`, `require`, `verify-ca`, `verify-full`;
+  - MySQL/MariaDB: los mismos salvo `prefer`;
+  - CA propia opcional en PEM;
+  - `verify-full` por defecto.
+- **SSH:**
+  - saltos con contraseña cifrada o con clave;
+  - las claves se generan en el dispositivo (Ed25519 o RSA) o se importan;
+  - la clave privada nunca se exporta;
+  - la pública puede instalarse en el servidor limitada a túneles;
+  - huella SHA256 del servidor fijada.
+- **Prueba de conexión por fases:** DNS, túnel, TCP, TLS, autenticación y base, con mensajes accionables y registro `DBMS-Conexion`.
+- **Consultas:**
+  - SQL con paginación, cancelación, parámetros, historial y fragmentos;
+  - exportación CSV/JSON de la página visible.
+- **Exploración:**
+  - bases, esquemas, tablas y columnas;
+  - edición transaccional de filas;
+  - sesiones y bloqueos;
+  - claves Redis, documentos MongoDB y prefijos etcd.
 
-## Desarrollo
+## Seguridad
 
-Entorno de referencia: Flutter 3.44.8, Dart 3.12.2, JDK 17 y Android SDK 36. Los scripts necesitan Bash y ripgrep (`rg`). Android mínimo: API 26. Android es la plataforma inicial; no se afirma soporte funcional para iOS, escritorio ni web.
+- Contraseñas, claves privadas, frases de paso, cadenas de conexión e historial se cifran con AES-256-GCM y una clave no exportable de Android Keystore.
+- Los secretos guardados no vuelven a la interfaz: se muestran como `••••••••` y no pueden copiarse ni revelarse.
+- Los datos quedan excluidos de copias de seguridad y transferencias entre dispositivos.
+- La última prueba de seguridad (lint, CVE de dependencias, APK, revisión de código y pruebas en un teléfono real) está en [docs/SEGURIDAD.md](docs/SEGURIDAD.md).
+
+> Conectar una app móvil directamente a una base de datos implica guardar sus credenciales en el dispositivo. Es apropiado para administradores y equipos técnicos; una aplicación para usuarios finales debe usar una API propia con autenticación por usuario.
+
+## Requisitos
+
+- Android 8.0 (API 26) o superior. No se ofrece soporte funcional para iOS, web ni escritorio.
+- Para compilar: Flutter 3.44.8, Dart 3.12.2, JDK 17, Android SDK 36; Bash y ripgrep (`rg`) para los scripts.
+
+## Compilar y ejecutar
 
 ```bash
-flutter doctor -v
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --debug
+flutter build apk --debug          # build/app/outputs/flutter-apk/app-debug.apk
+flutter run                        # en un dispositivo conectado
+./scripts/verificar.sh             # formato, análisis, pruebas, APK, JUnit y auditoría sin Google
 ```
 
-El APK de desarrollo se genera en `build/app/outputs/flutter-apk/app-debug.apk`. Para ejecutar en un dispositivo conectado: `flutter run`.
+Las compilaciones de distribución se firman con `DBMS_ANDROID_KEYSTORE`, `DBMS_ANDROID_STORE_PASSWORD`, `DBMS_ANDROID_KEY_ALIAS` y `DBMS_ANDROID_KEY_PASSWORD`. Nunca se usa la firma de depuración para publicar.
 
-La comprobación completa, incluida la compilación, pruebas nativas y auditoría de dependencias, está automatizada:
+### Pruebas con bases reales
+
+`integration_test/conexion_real_test.dart` recorre la app en un teléfono conectado. Las credenciales de prueba se cifran fuera del repositorio con una clave única del equipo:
 
 ```bash
-./scripts/verificar.sh
+scripts/secretos_pruebas.py guardar < destinos.json && shred -u destinos.json
+scripts/secretos_pruebas.py ejecutar -d <id-adb>
 ```
 
-Para comprobar únicamente que el árbol Android resuelto no contiene Firebase ni Google Play Services:
+No añadas contraseñas, claves privadas ni archivos de firma al repositorio.
 
-```bash
-./scripts/verificar_sin_google.sh
-```
+## Documentación
 
-El Gradle Wrapper está incluido en Git. Las compilaciones de distribución requieren firma propia mediante `DBMS_ANDROID_KEYSTORE`, `DBMS_ANDROID_STORE_PASSWORD`, `DBMS_ANDROID_KEY_ALIAS` y `DBMS_ANDROID_KEY_PASSWORD`; no se utiliza automáticamente la firma de depuración para publicar.
+| Documento | Contenido |
+| --- | --- |
+| [docs/TECNICA.md](docs/TECNICA.md) | Pila, estructura, contrato del puente, conexión, SSH, diagnóstico, controladores, pruebas y solución de problemas |
+| [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) | Capas, decisiones y límites de seguridad |
+| [docs/SEGURIDAD.md](docs/SEGURIDAD.md) | Modelo de amenazas, secretos, SSH y hallazgos de la prueba de seguridad |
+| [docs/ESTADO.md](docs/ESTADO.md) | Estado, resultados en dispositivo, pendientes y cómo retomar |
+| [docs/PARIDAD.md](docs/PARIDAD.md) | Capacidades frente al proyecto original |
+| [docs/NOTIFICACIONES.md](docs/NOTIFICACIONES.md) | Pushwoosh/HMS opcional y dispositivos sin GMS |
+| [AGENTS.md](AGENTS.md), [docs/AGENTES.md](docs/AGENTES.md) | Reglas de contribución y roles |
 
-La integración real requiere bases de datos de prueba accesibles desde el dispositivo. Las pruebas de interfaz no sustituyen esa validación. No añadir contraseñas, claves privadas ni archivos de firma al repositorio.
+## Licencia
 
-## Continuidad
-
-- [Estado, fases, pendientes y cómo retomar](docs/ESTADO.md).
-- [Arquitectura y límites de seguridad](docs/ARQUITECTURA.md).
-- [Paridad con el proyecto original](docs/PARIDAD.md).
-- [Agentes y skills del proyecto](docs/AGENTES.md) y [reglas de contribución](AGENTS.md).
-
-El código reutilizado conserva la licencia Apache 2.0 en [LICENSE](LICENSE). La [procedencia y modificaciones](NOTICE) están documentadas en español; el texto legal se conserva íntegro en su idioma original.
+Apache 2.0; ver [LICENSE](LICENSE). La procedencia y las modificaciones respecto al proyecto original están en [NOTICE](NOTICE).

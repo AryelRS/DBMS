@@ -32,7 +32,7 @@ Preservar TLS y huellas SSH. MongoDB incluye en su URI el enrutamiento y no se c
 
 ### Métodos de conexión, TLS y diagnóstico
 
-La conexión se abre desde el dispositivo con pgJDBC 42.7.7 y MariaDB Connector/J 3.5.6, reempaquetados en `android/db-drivers.gradle`. El borrador admite `connectionMode` explícito (`direct`, `ssh`, `proxy`), que `DirectConnectionValidator.normalizeTransport` traduce a `sshEnabled`/`proxyEnabled`; `ssh` puede alcanzar el salto mediante proxy HTTP. El puerto local del túnel lo asigna el sistema (`127.0.0.1:0`).
+La conexión se abre desde el dispositivo con pgJDBC 42.7.13 y MariaDB Connector/J 3.5.10, reempaquetados en `android/db-drivers.gradle` (versiones elevadas por los CVE descritos en `SEGURIDAD.md`). El borrador admite `connectionMode` explícito (`direct`, `ssh`, `proxy`), que `DirectConnectionValidator.normalizeTransport` traduce a `sshEnabled`/`proxyEnabled`; `ssh` puede alcanzar el salto mediante proxy HTTP. El puerto local del túnel lo asigna el sistema (`127.0.0.1:0`).
 
 | Modo de la interfaz | PostgreSQL (pgJDBC) | MySQL/MariaDB (Connector/J 3.x) |
 | --- | --- | --- |
@@ -48,6 +48,8 @@ El contrato anterior se conserva: `ssl=false` equivale a `disable` y `required` 
 - El verificador de nombres de MariaDB usa `javax.naming.ldap.LdapName`, ausente en Android: con SAN inexistente o distinto terminaba en `NoClassDefFoundError`. `DirectMariaDbTlsPlugin` (registrado en `META-INF/services`) conserva la validación de confianza del controlador y comprueba el nombre con el verificador estándar de Android.
 - Con SSH o proxy el controlador conecta a `127.0.0.1`. En `verify-full`, `DirectTunnelHostnameVerifier` (pgJDBC) y el plugin anterior (MariaDB) verifican el servidor configurado, no el extremo local.
 - `verify-ca`/`verify-full` de PostgreSQL usan `DefaultJavaSSLFactory` cuando no hay CA propia, evitando `~/.postgresql/root.crt`.
+
+Los saltos SSH se autentican con contraseña cifrada o con clave. Las claves se importan o se generan en Android (`generateSshKey`, Ed25519 o RSA 3072) y la privada no se exporta; `installSshPublicKey` añade o retira en `authorized_keys` la línea `restrict,port-forwarding,command="/bin/false"` usando una vez un salto con contraseña y huella fijada. En Flutter, `SecretField` mantiene ofuscados los secretos, sin «mostrar» ni copiar, y los guardados solo aparecen como puntos.
 
 `testConnection` ejecuta `DirectConnectionProbe`: resuelve DNS del primer salto, abre una única conexión del controlador y la observa con `DirectTraceSocketFactory` (propiedad `socketFactory` de ambos controladores). No abre sondas adicionales: en MySQL, una conexión interrumpida antes del saludo cuenta para `max_connect_errors`. Devuelve `{ok, message, phase, steps[]}` con fases `config`, `dns`, `ssh`/`proxy`, `tcp`, `tls`, `auth`, `database`, `server`, `protocol`, `driver` o `android`. Tras conectar consulta `pg_stat_ssl` o `Ssl_version/Ssl_cipher` para informar el cifrado real. Registra en logcat con la etiqueta `DBMS-Conexion` sin usuario, contraseña ni cadenas; las trazas completas con mensajes redactados solo se escriben en compilaciones depurables.
 

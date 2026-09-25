@@ -66,6 +66,25 @@ El destino MySQL se sustituyó por la base `pubs` de `relational.fel.cvut.cz:330
 
 Ejecución final: 19 intentos, 14 consultas y 3 recorridos del formulario, sin discrepancias; ninguna contraseña en 12.613 líneas de logcat (todas las etiquetas), en la salida de las pruebas ni en `build/`/`.dart_tool`. La app quedó reinstalada y sin el archivo de destinos.
 
+### Claves SSH, secretos y prueba de seguridad
+
+Se añadieron dos métodos para los saltos SSH:
+- **Contraseña:** cifrada; en pantalla solo `••••••••`, sin mostrar ni copiar.
+- **Clave generada en el teléfono:** la privada queda en la bóveda y no se exporta; la pública se instala en el servidor con la línea solo túnel.
+
+Prueba real en el teléfono contra el salto del usuario:
+1. Se generó una clave Ed25519.
+2. Se instaló mediante el salto con contraseña y huella.
+3. Desde el formulario se creó un salto «Clave privada», se probó, se guardó y se consultó (PostgreSQL 16.4, 77 tablas).
+4. Se retiró la clave y la reconexión fue rechazada. Una lectura posterior de `authorized_keys` en el servidor no mostró líneas de prueba.
+
+La prueba de seguridad (ver `SEGURIDAD.md`):
+- elevó pgJDBC a 42.7.13, MariaDB Connector/J a 3.5.10 y BouncyCastle a 1.86 por CVE confirmados en OSV;
+- excluyó los datos de copias de seguridad y transferencias;
+- verificó en el teléfono 0 secretos en claro en los archivos de la app y en logcat.
+
+Con esas versiones, la batería completa pasó en el teléfono: 20 intentos, 19 consultas y 5 recorridos del formulario.
+
 ### Pruebas en dispositivo
 
 Los destinos y credenciales de prueba nunca se guardan en el repositorio. `scripts/secretos_pruebas.py` los cifra con AES-256-GCM en `~/.config/dbms-pruebas/destinos.enc` (0600, directorio 0700) usando una clave aleatoria de 256 bits única del equipo, guardada en el llavero de la sesión (Secret Service/GNOME Keyring). Solo sin llavero usa `~/.local/share/dbms-pruebas/clave` (0600) y lo avisa.
@@ -109,6 +128,7 @@ Las pruebas Flutter cubren catálogo y teclado a 390×844, navegación lateral y
 
 ## Pendientes priorizados
 
+0. Seguridad (ver `SEGURIDAD.md`): excluir componentes Huawei/Pushwoosh exportados cuando no estén configurados (S4, S5); confirmar la huella SSH en el primer uso (S6); opción `FLAG_SECURE` (S10); AAD en la bóveda con migración (S11).
 1. Próxima entrega de interfaz: administrar saltos SSH y claves, importar archivos mediante el selector nativo y seleccionar el salto desde el formulario. Reutilizar los métodos del puente existentes, sin devolver claves a Flutter; añadir pruebas de selección y conservación de credenciales. La integración inicial está terminada; no repetir su creación.
 2. Revisar cada capacidad de `PARIDAD.md` con bases de datos desechables; registrar versión del servidor y dispositivo.
 3. Validar solo lectura, protección de producción, transacciones y cancelación con conexiones reales.
