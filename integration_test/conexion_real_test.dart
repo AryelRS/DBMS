@@ -1,11 +1,11 @@
 // Pruebas de conexión real en un dispositivo Android.
 //
-// Los destinos y credenciales NO se guardan en el repositorio: se pasan como
-// cadena JSON en `DBMS_PRUEBA` mediante un archivo externo, por ejemplo:
-//   flutter test integration_test/conexion_real_test.dart -d <id> \
-//     --dart-define-from-file=/ruta/fuera/del/repo/destinos.json
+// Los destinos y credenciales NO se guardan en el repositorio ni se compilan
+// en el APK. `scripts/secretos_pruebas.py ejecutar -d <id>` los descifra y los
+// deja en el almacenamiento privado de la app; la prueba los borra al leerlos.
 // Formato en `docs/ESTADO.md` («Pruebas en dispositivo»).
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dbms/app.dart';
 import 'package:dbms/core/database_gateway.dart';
@@ -13,8 +13,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
-const _raw = String.fromEnvironment('DBMS_PRUEBA');
-final Json _config = _raw.isEmpty ? {} : jsonMap(jsonDecode(_raw));
+const _configPath = '/data/user/0/dev.aryel.dbms/files/prueba_conexiones.json';
+final Json _config = _loadConfig();
+
+/// Lee una sola vez la configuración entregada por `run-as` y la elimina.
+Json _loadConfig() {
+  final file = File(_configPath);
+  if (!file.existsSync()) return {};
+  try {
+    return jsonMap(jsonDecode(file.readAsStringSync()));
+  } finally {
+    file.deleteSync();
+  }
+}
+
 List<Json> _list(String key) => [
   for (final item in _config[key] as List? ?? const []) jsonMap(item),
 ];
@@ -37,7 +49,8 @@ Json _draft(Json target, String mode, {String? name}) => {
   'password': target['contrasena'] ?? '',
   'ssl': mode != 'disable',
   'sslMode': mode,
-  'connectionMode': target['metodo'] ?? 'direct',
+  'connectionMode':
+      target['metodo'] ?? (target['sshProfileId'] != null ? 'ssh' : 'direct'),
   'sshProfileId': ?target['sshProfileId'],
   'sslRootCert': target['ca'] ?? '',
   if (target['metodo'] == 'proxy') ...{
@@ -61,6 +74,24 @@ void _report(String label, Json result) {
       '${step['ms'] == null ? '' : ' ${step['ms']} ms'}: ${step['message']}',
     );
   }
+}
+
+Future<String> _saveSshProfile(DatabaseGateway gateway, Json target) async {
+  final ssh = jsonMap(target['ssh']);
+  final profile = jsonMap(
+    await gateway.call('saveSshProfile', {
+      'profile': {
+        'name': 'Prueba ${target['nombre']}',
+        'host': ssh['host'],
+        'port': ssh['puerto'],
+        'username': ssh['usuario'],
+        'authMethod': 'password',
+        'password': ssh['contrasena'],
+        'hostKeyFingerprint': ssh['huella'] ?? '',
+      },
+    }),
+  );
+  return profile['id'] as String;
 }
 
 Future<void> _queries(DatabaseGateway gateway, String id, Json target) async {
@@ -99,6 +130,14 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   while (finder.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
     await tester.pump(const Duration(milliseconds: 250));
   }
+  if (finder.evaluate().isEmpty) {
+    final texts = find
+        .byType(Text)
+        .evaluate()
+        .map((element) => (element.widget as Text).data)
+        .whereType<String>();
+    _log('ESPERA AGOTADA | textos visibles: ${texts.join(' | ')}');
+  }
   expect(finder, findsWidgets);
 }
 
@@ -130,7 +169,7 @@ void main() {
     'matriz de modos TLS en el dispositivo',
     (tester) async {
       final targets = _list('destinos');
-      if (targets.isEmpty) return markTestSkipped('Sin DBMS_PRUEBA');
+      if (targets.isEmpty) return markTestSkipped('Sin destinos entregados');
       final gateway = NativeDatabaseGateway();
       final mismatches = <String>[];
       for (final target in targets) {
@@ -138,10 +177,14 @@ void main() {
         final modes =
             (target['modos'] as List? ?? _defaultModes[target['motor']]!)
                 .cast<String>();
+        final profileId = target['ssh'] == null
+            ? null
+            : await _saveSshProfile(gateway, target);
+        final routed = {...target, 'sshProfileId': ?profileId};
         for (final mode in modes) {
           final result = jsonMap(
             await gateway.call('testConnection', {
-              'connection': _draft(target, mode),
+              'connection': _draft(routed, mode),
             }),
           );
           _report(
@@ -154,6 +197,9 @@ void main() {
               '${target['nombre']} $mode: esperado ${expected[mode]}, obtenido $actual',
             );
           }
+        }
+        if (profileId != null) {
+          await gateway.call('deleteSshProfile', {'id': profileId});
         }
       }
       for (final mismatch in mismatches) {
@@ -174,6 +220,10 @@ void main() {
       await _settle(tester);
       for (final target in targets) {
         final name = 'Prueba UI ${target['nombre']}';
+        // El salto debe existir antes de abrir el formulario que lo lista.
+        final profileId = target['ssh'] == null
+            ? null
+            : await _saveSshProfile(gateway, target);
         await _waitFor(tester, find.text('Nueva conexión'));
         await tester.tap(find.text('Nueva conexión').first);
         await _settle(tester);
@@ -191,6 +241,19 @@ void main() {
           'verify-full: verificar certificado y nombre',
           '${target['ui']}',
         );
+        if (profileId != null) {
+          await _pick(tester, 'Directa', 'Túnel SSH');
+          // Las opciones del desplegable no seleccionadas están fuera de escena.
+          await _waitFor(
+            tester,
+            find.text('Prueba ${target['nombre']}', skipOffstage: false),
+          );
+          await _pick(
+            tester,
+            'Selecciona un salto',
+            'Prueba ${target['nombre']}',
+          );
+        }
         await _show(tester, find.text('Probar conexión'));
         await tester.tap(find.text('Probar conexión'));
         await _waitFor(tester, find.text('Cerrar'));
@@ -212,6 +275,8 @@ void main() {
         await _show(tester, find.text('Guardar conexión'));
         await tester.tap(find.text('Guardar conexión'));
         await _waitFor(tester, find.text(name));
+        // Termina la transición de cierre: su título «Nueva conexión» sigue en el árbol.
+        await _settle(tester);
         final saved = jsonList(
           await gateway.call('listConnections'),
         ).singleWhere((connection) => connection['name'] == name);
@@ -219,10 +284,14 @@ void main() {
           saved['sslMode'],
           target['ui'] == 'Desactivado' ? 'disable' : isNotEmpty,
         );
+        expect(saved['connectionMode'], profileId == null ? 'direct' : 'ssh');
         try {
           await _queries(gateway, saved['id'] as String, target);
         } finally {
           await gateway.call('deleteConnection', {'id': saved['id']});
+          if (profileId != null) {
+            await gateway.call('deleteSshProfile', {'id': profileId});
+          }
         }
       }
     },
@@ -235,24 +304,9 @@ void main() {
     if (tunnels.isEmpty) return markTestSkipped('Sin túneles configurados');
     final mismatches = <String>[];
     for (final target in tunnels) {
-      String? profileId;
-      if (target['ssh'] != null) {
-        final ssh = jsonMap(target['ssh']);
-        final profile = jsonMap(
-          await gateway.call('saveSshProfile', {
-            'profile': {
-              'name': 'Prueba ${target['nombre']}',
-              'host': ssh['host'],
-              'port': ssh['puerto'],
-              'username': ssh['usuario'],
-              'authMethod': 'password',
-              'password': ssh['contrasena'],
-              'hostKeyFingerprint': ssh['huella'] ?? '',
-            },
-          }),
-        );
-        profileId = profile['id'] as String;
-      }
+      final profileId = target['ssh'] == null
+          ? null
+          : await _saveSshProfile(gateway, target);
       try {
         final draft = {...target, 'sshProfileId': ?profileId};
         final result = jsonMap(
