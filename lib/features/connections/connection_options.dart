@@ -11,6 +11,10 @@ const _disable = SslModeOption(
   'Desactivado',
   'Sin cifrado. Úsalo solo en redes de confianza, en LAN o dentro de un túnel SSH.',
 );
+
+/// Con túnel SSH el tramo hasta el salto va cifrado aunque la base no use TLS.
+const sshWithoutTls =
+    'Sin TLS de extremo a extremo: SSH cifra el tramo hasta el servidor SSH; desde allí hasta la base viaja sin cifrar. Suficiente si la base está en el propio servidor SSH o en su red privada.';
 const _require = SslModeOption(
   'require',
   'require: cifrar sin verificar',

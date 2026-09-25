@@ -239,7 +239,7 @@ final class DirectConnectionProbe {
 
     private void tlsNotReached(String sslMode, boolean tcpOk) {
         if (sslMode.equals("disable")) {
-            step("tls", "skipped", "TLS desactivado por configuración.", -1);
+            step("tls", "skipped", "TLS desactivado por configuración." + plaintextLeg(), -1);
         } else {
             step("tls", "skipped", tcpOk ? "Sin información de TLS." : "No alcanzado.", -1);
         }
@@ -252,7 +252,7 @@ final class DirectConnectionProbe {
             long connectMs) {
         String[] tls = tlsStatus(connection);
         if (sslMode.equals("disable")) {
-            step("tls", "skipped", "TLS desactivado por configuración; el tráfico viaja sin cifrar.", -1);
+            step("tls", "skipped", "TLS desactivado por configuración." + plaintextLeg(), -1);
         } else if (tls == null) {
             step("tls", "warning", "No se pudo consultar el estado TLS de la sesión (modo " + sslMode + ").", -1);
         } else if (!tls[0].isEmpty()) {
@@ -269,7 +269,7 @@ final class DirectConnectionProbe {
                     "TLS OK: " + tls[0] + (tls[1].isEmpty() ? "" : " · " + tls[1]) + "." + verified, -1);
         } else {
             step("tls", "warning", sslMode.equals("prefer")
-                    ? "El servidor no admite TLS: el modo prefer continuó sin cifrado."
+                    ? "El servidor no admite TLS: el modo prefer continuó sin TLS." + plaintextLeg()
                     : "La sesión no informa cifrado TLS.", -1);
         }
         String user = scalar(connection, "postgres".equals(type) ? "SELECT current_user"
@@ -298,6 +298,23 @@ final class DirectConnectionProbe {
                 .put("serverVersion", product.trim())
                 .put("database", database == null ? "" : database)
                 .put("tls", tls != null && !tls[0].isEmpty());
+    }
+
+    /** Qué tramo viaja en claro sin TLS: con SSH solo el que va del salto a la base. */
+    private String plaintextLeg() {
+        String target = host + ":" + port;
+        if (ssh) {
+            return " SSH cifra el tramo hasta " + config.optString("sshHost").trim() + "; de allí a " + target
+                    + (isLoopback(host) ? " el tráfico no sale del servidor SSH."
+                            : " viaja sin cifrar por la red del servidor SSH.");
+        }
+        return proxy ? " El proxy HTTP no cifra: el tráfico hasta " + target + " viaja sin cifrar."
+                : " El tráfico hasta " + target + " viaja sin cifrar.";
+    }
+
+    static boolean isLoopback(String host) {
+        String value = host.trim().toLowerCase(Locale.ROOT);
+        return value.equals("localhost") || value.startsWith("127.") || value.equals("::1") || value.equals("[::1]");
     }
 
     private BridgeObject runNonRelational(String sslMode, DirectTraceSocketFactory.Trace trace) {

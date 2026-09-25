@@ -489,9 +489,11 @@ class _ConnectionFormState extends State<ConnectionForm> {
                     decoration: InputDecoration(
                       labelText: 'Modo TLS/SSL',
                       helperMaxLines: 4,
-                      helperText: modes
-                          .firstWhere((mode) => mode.value == sslMode)
-                          .description,
+                      helperText: sshEnabled && sslMode == 'disable'
+                          ? sshWithoutTls
+                          : modes
+                                .firstWhere((mode) => mode.value == sslMode)
+                                .description,
                     ),
                     items: [
                       for (final mode in modes)
@@ -511,6 +513,9 @@ class _ConnectionFormState extends State<ConnectionForm> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Cifrado TLS'),
+                    subtitle: sshEnabled && !ssl
+                        ? const Text(sshWithoutTls)
+                        : null,
                     value: ssl,
                     onChanged: busy
                         ? null

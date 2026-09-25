@@ -1,5 +1,6 @@
 import 'package:dbms/core/database_gateway.dart';
 import 'package:dbms/features/connections/connection_form.dart';
+import 'package:dbms/features/connections/connection_options.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'ssh_test.dart' show SshGateway, sshLaunch, reach;
@@ -113,6 +114,36 @@ void main() {
     expect(draft['password'], '');
     expect(gateway.calls.any((call) => call.$1 == 'saveConnection'), isFalse);
     expect(find.text('Túnel SSH establecido'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('sin TLS por túnel SSH explica qué tramo va cifrado', (
+    tester,
+  ) async {
+    final gateway = TransportGateway()
+      ..profiles = [
+        {'id': 'jump', 'name': 'Salto elegido', 'hostKeyFingerprint': ''},
+      ];
+    await sshLaunch(
+      tester,
+      ConnectionForm(
+        gateway: gateway,
+        connection: connection({
+          'ssl': false,
+          'sslMode': 'disable',
+          'sshEnabled': true,
+          'sshProfileId': 'jump',
+        }),
+      ),
+      size: const Size(360, 800),
+    );
+    expect(find.text(sshWithoutTls), findsOneWidget);
+    await reach(tester, 'Túnel SSH');
+    await tester.tap(find.text('Túnel SSH'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Directa').last);
+    await tester.pumpAndSettle();
+    expect(find.text(sshWithoutTls), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
