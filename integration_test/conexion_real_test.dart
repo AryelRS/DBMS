@@ -27,6 +27,17 @@ Json _loadConfig() {
   }
 }
 
+bool _contains(List<int> haystack, List<int> needle) {
+  outer:
+  for (var i = 0; i + needle.length <= haystack.length; i++) {
+    for (var j = 0; j < needle.length; j++) {
+      if (haystack[i + j] != needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
 List<Json> _list(String key) => [
   for (final item in _config[key] as List? ?? const []) jsonMap(item),
 ];
@@ -344,4 +355,206 @@ void main() {
     }
     expect(mismatches, isEmpty);
   }, timeout: const Timeout(Duration(minutes: 10)));
+
+  testWidgets(
+    'SSH con clave privada generada en el dispositivo',
+    (tester) async {
+      final targets = _list('destinos').where((t) => t['claveSsh'] == true);
+      if (targets.isEmpty) {
+        return markTestSkipped('Sin destinos con «claveSsh»');
+      }
+      final gateway = NativeDatabaseGateway();
+      for (final target in targets) {
+        final ssh = jsonMap(target['ssh']);
+        final passwordJump = await _saveSshProfile(gateway, target);
+        final keyName = 'Prueba clave ${target['nombre']}';
+        final key = jsonMap(
+          await gateway.call('generateSshKey', {
+            'name': keyName,
+            'algorithm': 'ed25519',
+          }),
+        );
+        expect('${key['publicKey']}', startsWith('ssh-ed25519 '));
+        expect(key.toString().contains('PRIVATE'), isFalse);
+        _log('CLAVE | ${key['keyType']} ${key['fingerprint']}');
+        final installed = jsonMap(
+          await gateway.call('installSshPublicKey', {
+            'keyId': key['id'],
+            'profileId': passwordJump,
+          }),
+        );
+        _log('CLAVE | ${installed['message']}');
+        String? connectionId;
+        const jumpName = 'Salto con clave de prueba';
+        try {
+          await tester.pumpWidget(DbmsApp(gateway: gateway));
+          await _settle(tester);
+          await _waitFor(tester, find.text('Nueva conexión'));
+          await tester.tap(find.text('Nueva conexión').first);
+          await _settle(tester);
+          final name = 'Prueba clave UI ${target['nombre']}';
+          await _type(tester, 'Nombre de la conexión', name);
+          await _type(tester, 'Servidor', '${target['host']}');
+          await _type(tester, 'Puerto', '${target['puerto']}');
+          await _type(tester, 'Base de datos (opcional)', '${target['base']}');
+          await _type(tester, 'Usuario (opcional)', '${target['usuario']}');
+          await _type(tester, 'Contraseña', '${target['contrasena'] ?? ''}');
+          await _pick(
+            tester,
+            'verify-full: verificar certificado y nombre',
+            '${target['ui']}',
+          );
+          await _pick(tester, 'Directa', 'Túnel SSH');
+          await _show(tester, find.text('Administrar saltos y claves'));
+          await tester.tap(find.text('Administrar saltos y claves'));
+          await _waitFor(tester, find.text(keyName));
+          expect(find.text('Copiar clave pública'), findsWidgets);
+          await _show(tester, find.text('Añadir salto'));
+          await tester.tap(find.text('Añadir salto'));
+          await _settle(tester);
+          await _type(tester, 'Nombre del salto', jumpName);
+          await _type(tester, 'Servidor SSH', '${ssh['host']}');
+          await _type(tester, 'Puerto SSH', '${ssh['puerto']}');
+          await _type(tester, 'Usuario SSH', '${ssh['usuario']}');
+          await _type(tester, 'Huella SHA256 del servidor', '${ssh['huella']}');
+          await _pick(tester, 'Contraseña', 'Clave privada');
+          await _pick(tester, 'Selecciona una clave', keyName);
+          await _show(tester, find.text('Guardar salto'));
+          await tester.tap(find.text('Guardar salto'));
+          // El nombre sigue en el campo mientras se cierra el formulario.
+          await _settle(tester);
+          await _waitFor(tester, find.text('Añadir salto'));
+          await _waitFor(tester, find.text(jumpName));
+          _log('UI | salto «$jumpName» guardado con autenticación por clave');
+          // pageBack() busca la descripción inglesa «Back»; la app está en español.
+          await tester.tap(find.byType(BackButton).last);
+          await _settle(tester);
+          await _waitFor(tester, find.text(jumpName, skipOffstage: false));
+          await _pick(tester, 'Selecciona un salto', jumpName);
+          await _show(tester, find.text('Probar conexión'));
+          await tester.tap(find.text('Probar conexión'));
+          await _waitFor(tester, find.text('Cerrar'));
+          final ok = find.text('Conexión establecida').evaluate().isNotEmpty;
+          final texts = find
+              .descendant(
+                of: find.byType(AlertDialog),
+                matching: find.byType(SelectableText),
+              )
+              .evaluate()
+              .map((element) => (element.widget as SelectableText).data)
+              .join(' / ');
+          _log('UI | clave privada | ${ok ? 'OK' : 'ERROR'} | $texts');
+          expect(ok, isTrue, reason: texts);
+          await tester.tap(find.text('Cerrar'));
+          await _settle(tester);
+          await _show(tester, find.text('Guardar conexión'));
+          await tester.tap(find.text('Guardar conexión'));
+          await _waitFor(tester, find.text(name));
+          await _settle(tester);
+          final saved = jsonList(
+            await gateway.call('listConnections'),
+          ).singleWhere((connection) => connection['name'] == name);
+          connectionId = saved['id'] as String;
+          await _queries(gateway, connectionId, target);
+        } finally {
+          if (connectionId != null) {
+            await gateway.call('deleteConnection', {'id': connectionId});
+          }
+          final removed = jsonMap(
+            await gateway.call('installSshPublicKey', {
+              'keyId': key['id'],
+              'profileId': passwordJump,
+              'remove': true,
+            }),
+          );
+          _log('CLAVE | ${removed['message']}');
+          final keyJumps = jsonList(
+            await gateway.call('listSshProfiles'),
+          ).where((profile) => profile['name'] == jumpName);
+          for (final jump in keyJumps) {
+            // Tras retirarla del servidor, la clave ya no debe autenticar.
+            final revoked = jsonMap(
+              await gateway.call('testConnection', {
+                'connection': _draft({
+                  ...target,
+                  'sshProfileId': jump['id'],
+                }, 'disable'),
+              }),
+            );
+            _report('clave retirada', revoked);
+            expect(revoked['phase'], 'ssh');
+            await gateway.call('deleteSshProfile', {'id': jump['id']});
+          }
+          await gateway.call('deleteSshProfile', {'id': passwordJump});
+          await gateway.call('deleteSshKey', {'id': key['id']});
+        }
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 10)),
+  );
+
+  testWidgets('seguridad: secretos cifrados en reposo', (tester) async {
+    final gateway = NativeDatabaseGateway();
+    final marker = 'Marcador${DateTime.now().microsecondsSinceEpoch}Secreto';
+    final connection = jsonMap(
+      await gateway.call('saveConnection', {
+        'connection': {
+          'name': 'Prueba secretos',
+          'dbType': 'postgres',
+          'host': 'secretos.invalid',
+          'port': 5432,
+          'username': 'usuario',
+          'password': '$marker-db',
+          'proxyEnabled': true,
+          'proxyHost': 'proxy.invalid',
+          'proxyPort': 8080,
+          'proxyPassword': '$marker-proxy',
+        },
+      }),
+    );
+    final profile = jsonMap(
+      await gateway.call('saveSshProfile', {
+        'profile': {
+          'name': 'Prueba secretos SSH',
+          'host': 'ssh.invalid',
+          'port': 22,
+          'username': 'usuario',
+          'authMethod': 'password',
+          'password': '$marker-ssh',
+        },
+      }),
+    );
+    try {
+      final responses = [
+        await gateway.call('getConnection', {'id': connection['id']}),
+        await gateway.call('listConnections'),
+        await gateway.call('listSshProfiles'),
+        await gateway.call('listSshKeys'),
+      ].join();
+      expect(responses.contains(marker), isFalse);
+      final needles = [
+        utf8.encode(marker),
+        utf8.encode(base64.encode(utf8.encode(marker)).substring(0, 16)),
+      ];
+      final leaks = <String>[];
+      var scanned = 0;
+      final root = Directory('/data/user/0/dev.aryel.dbms');
+      for (final entity in root.listSync(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final bytes = entity.readAsBytesSync();
+        scanned++;
+        for (final needle in needles) {
+          if (_contains(bytes, needle)) leaks.add(entity.path);
+        }
+      }
+      _log(
+        'SEGURIDAD | archivos revisados: $scanned; con secretos en claro: ${leaks.length}',
+      );
+      expect(scanned, greaterThan(0));
+      expect(leaks, isEmpty);
+    } finally {
+      await gateway.call('deleteConnection', {'id': connection['id']});
+      await gateway.call('deleteSshProfile', {'id': profile['id']});
+    }
+  });
 }
