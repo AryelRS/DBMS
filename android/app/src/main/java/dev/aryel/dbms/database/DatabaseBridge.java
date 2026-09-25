@@ -52,6 +52,8 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
             case "listSshKeys": listSshKeys(call); break;
             case "saveSshKey": saveSshKey(call); break;
             case "deleteSshKey": deleteSshKey(call); break;
+            case "generateSshKey": generateSshKey(call); break;
+            case "installSshPublicKey": installSshPublicKey(call); break;
             case "importSshKeyFile": importSshKeyFile(call); break;
             case "listConnections": listConnections(call); break;
             case "getConnection": getConnection(call); break;
@@ -160,6 +162,24 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
     public void saveSshKey(DatabaseCall call) {
         run(call, () -> DirectSshKeyStore.summary(
                 sshKeys().save(DirectJson.requiredObject(call, "key"))));
+    }
+
+    /** Genera el par en Android; Flutter solo recibe la clave pública y su huella. */
+    public void generateSshKey(DatabaseCall call) {
+        run(call, () -> DirectSshKeyStore.summary(sshKeys().generate(
+                call.getString("name", ""), call.getString("algorithm", "ed25519"))));
+    }
+
+    /** Instala o retira la clave pública usando un salto con contraseña y huella fijada. */
+    public void installSshPublicKey(DatabaseCall call) {
+        run(call, () -> {
+            JSONObject key = sshKeys().get(DirectJson.required(call.getString("keyId"), "keyId"));
+            if (key == null) throw new IllegalArgumentException("La clave SSH no existe");
+            JSONObject profile = sshProfiles().get(DirectJson.required(call.getString("profileId"), "profileId"));
+            if (profile == null) throw new IllegalArgumentException("El salto SSH no existe");
+            String line = DirectSshKeyStore.restrictedLine(DirectSshKeyStore.publicKeyLine(key));
+            return DirectSshKeyInstaller.apply(profile, line, call.getBoolean("remove", false), 15_000);
+        });
     }
 
     public void deleteSshKey(DatabaseCall call) {

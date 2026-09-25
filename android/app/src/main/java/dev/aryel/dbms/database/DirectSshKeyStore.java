@@ -13,13 +13,17 @@ import com.jcraft.jsch.KeyPair;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
@@ -104,6 +108,47 @@ final class DirectSshKeyStore {
                 .put("privateKeyPassphrase", passphrase));
     }
 
+    /**
+     * Genera un par de claves en el dispositivo. La clave privada solo se guarda
+     * cifrada en la bóveda y nunca se devuelve a Flutter; la pública sí, para
+     * instalarla en el servidor.
+     */
+    JSONObject generate(String name, String algorithm) throws Exception {
+        String label = DirectJson.required(name, "Nombre de la clave SSH").trim();
+        int type;
+        int size;
+        if ("rsa".equals(algorithm)) {
+            type = KeyPair.RSA;
+            size = 3072;
+        } else if ("ed25519".equals(algorithm) || algorithm == null || algorithm.isEmpty()) {
+            type = KeyPair.ED25519;
+            size = 256;
+        } else {
+            throw new IllegalArgumentException("Algoritmo de clave SSH no admitido: " + algorithm);
+        }
+        KeyPair pair = KeyPair.genKeyPair(new JSch(), type, size);
+        try {
+            ByteArrayOutputStream privateKey = new ByteArrayOutputStream();
+            // Formato OpenSSH v1 sin frase: la bóveda Keystore ya cifra el contenido.
+            pair.writeOpenSSHv1PrivateKey(privateKey, null);
+            JSONObject saved = save(new JSONObject()
+                    .put("name", label)
+                    .put("privateKey", new String(privateKey.toByteArray(), StandardCharsets.UTF_8))
+                    .put("generated", true)
+                    .put("comment", comment(label)));
+            return saved;
+        } finally {
+            pair.dispose();
+        }
+    }
+
+    /** Comentario seguro para authorized_keys: sin espacios ni comillas. */
+    static String comment(String name) {
+        String safe = name.replaceAll("[^A-Za-z0-9._-]", "-").replaceAll("-{2,}", "-");
+        if (safe.length() > 40) safe = safe.substring(0, 40);
+        return "dbms-" + safe + "-" + new SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(new Date());
+    }
+
     boolean remove(String id) {
         Set<String> ids = new LinkedHashSet<>(preferences().getStringSet(IDS, Collections.emptySet()));
         boolean existed = ids.remove(id);
@@ -113,14 +158,45 @@ final class DirectSshKeyStore {
     }
 
     static BridgeObject summary(JSONObject key) {
+        String publicKey = publicKeyLine(key);
         return new BridgeObject()
                 .put("id", key.optString("id"))
                 .put("name", key.optString("name"))
                 .put("keyType", key.optString("keyType"))
                 .put("fingerprint", key.optString("fingerprint"))
+                .put("generated", key.optBoolean("generated", false))
+                .put("publicKey", publicKey)
+                .put("authorizedKeysLine", publicKey.isEmpty() ? "" : restrictedLine(publicKey))
                 .put("hasPrivateKey", !key.optString("privateKey").isEmpty())
                 .put("hasPassphrase", !key.optString("privateKeyPassphrase").isEmpty())
                 .put("usageCount", 0);
+    }
+
+    /** Opciones de authorized_keys que solo permiten reenvío de puertos, sin shell ni comandos. */
+    static final String TUNNEL_ONLY_OPTIONS = "restrict,port-forwarding,command=\"/bin/false\"";
+
+    static String restrictedLine(String publicKey) {
+        return TUNNEL_ONLY_OPTIONS + " " + publicKey;
+    }
+
+    /** Clave pública OpenSSH («tipo base64 comentario») derivada de la privada guardada. */
+    static String publicKeyLine(JSONObject key) {
+        String privateKey = key.optString("privateKey");
+        if (privateKey.isEmpty()) return "";
+        KeyPair pair = null;
+        try {
+            pair = KeyPair.load(new JSch(), privateKey.getBytes(StandardCharsets.UTF_8), null);
+            String passphrase = key.optString("privateKeyPassphrase");
+            if (pair.isEncrypted() && (passphrase.isEmpty() || !pair.decrypt(passphrase))) return "";
+            String comment = key.optString("comment");
+            if (comment.isEmpty()) comment = comment(key.optString("name", "clave"));
+            return pair.getKeyTypeString() + " "
+                    + Base64.getEncoder().encodeToString(pair.getPublicKeyBlob()) + " " + comment;
+        } catch (Exception error) {
+            return "";
+        } finally {
+            if (pair != null) pair.dispose();
+        }
     }
 
     static KeyMetadata inspect(String privateKey, String passphrase) {

@@ -179,6 +179,11 @@ final class DirectTransport {
         return Math.max(1, config.optInt("connectTimeoutSecs", 10)) * 1_000;
     }
 
+    /** Repositorio que solo acepta la huella SHA256 indicada. */
+    static HostKeyRepository pinnedRepository(String fingerprint) {
+        return new PinnedHostKeyRepository(fingerprint);
+    }
+
     private static final class PinnedHostKeyRepository implements HostKeyRepository {
         private final byte[] expected;
 

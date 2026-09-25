@@ -28,7 +28,8 @@ final class DatabaseCall {
     }
     boolean usesStorageQueue() {
         return method.startsWith("list") || method.startsWith("get") || method.startsWith("save")
-                || method.startsWith("delete") || method.equals("loadWorkspace") || method.equals("importSshKeyFile");
+                || method.startsWith("delete") || method.equals("loadWorkspace") || method.equals("importSshKeyFile")
+                || method.equals("generateSshKey");
     }
     String getString(String name) { return getString(name, null); }
     String getString(String name, String fallback) {

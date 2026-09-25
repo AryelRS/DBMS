@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/database_gateway.dart';
 import '../../core/widgets.dart';
 
@@ -83,6 +84,136 @@ class _SshPageState extends State<SshPage> {
     }
   }
 
+  Future<void> generate() async {
+    final created = await showDialog<Json>(
+      context: context,
+      builder: (_) => SshKeyGenerateDialog(gateway: widget.gateway),
+    );
+    if (created == null || !mounted) return;
+    await load();
+    if (mounted) await showPublicKey(created);
+  }
+
+  Future<void> showPublicKey(Json key) => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text('Clave pública de «${key['name']}»'),
+      scrollable: true,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'Añade esta clave a ~/.ssh/authorized_keys del usuario en el servidor, o usa «Instalar en servidor». La línea «solo túnel» impide abrir una terminal o ejecutar órdenes con esta clave.',
+          ),
+          const SizedBox(height: 12),
+          SelectableText(
+            '${key['publicKey']}',
+            style: const TextStyle(fontFamily: 'monospace'),
+          ),
+          const SizedBox(height: 8),
+          Text('Huella: ${key['fingerprint']}'),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => copyText(key['publicKey'], 'Clave pública copiada.'),
+          child: const Text('Copiar clave pública'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cerrar'),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> copyText(Object? text, String message) async {
+    await Clipboard.setData(ClipboardData(text: '$text'));
+    if (mounted) showMessage(context, message);
+  }
+
+  /// Instala o retira la clave con un salto de contraseña y huella fijada.
+  Future<void> installKey(Json key, {required bool remove}) async {
+    final eligible = profiles
+        .where(
+          (profile) =>
+              profile['authMethod'] == 'password' &&
+              '${profile['hostKeyFingerprint'] ?? ''}'.isNotEmpty,
+        )
+        .toList();
+    if (eligible.isEmpty) {
+      showMessage(
+        context,
+        'Necesitas un salto con contraseña y huella SHA256 fijada para acceder al servidor.',
+      );
+      return;
+    }
+    final profile = await showDialog<Json>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(remove ? 'Retirar del servidor' : 'Instalar en servidor'),
+        children: [
+          for (final profile in eligible)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, profile),
+              child: Text(
+                '${profile['name']} · ${profile['username']}@${profile['host']}',
+              ),
+            ),
+        ],
+      ),
+    );
+    if (profile == null || !mounted) return;
+    if (!await confirmAction(
+      context,
+      title: remove ? 'Retirar clave' : 'Instalar clave',
+      message: remove
+          ? 'Se eliminará «${key['name']}» de ~/.ssh/authorized_keys de ${profile['username']}@${profile['host']}.'
+          : 'Se añadirá «${key['name']}» a ~/.ssh/authorized_keys de ${profile['username']}@${profile['host']} con restricción a túneles (restrict,port-forwarding). La contraseña del salto se usa una sola vez y no sale del dispositivo.',
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => loading = true);
+    try {
+      final result = await widget.gateway.call('installSshPublicKey', {
+        'keyId': key['id'],
+        'profileId': profile['id'],
+        'remove': remove,
+      });
+      if (mounted) showMessage(context, '${jsonMap(result)['message']}');
+    } catch (failure) {
+      if (mounted) showMessage(context, failure.toString());
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  List<Widget> keyActions(Json value) => [
+    if ('${value['publicKey'] ?? ''}'.isNotEmpty) ...[
+      TextButton(
+        onPressed: () => copyText(value['publicKey'], 'Clave pública copiada.'),
+        child: const Text('Copiar clave pública'),
+      ),
+      TextButton(
+        onPressed: () => copyText(
+          value['authorizedKeysLine'],
+          'Línea para authorized_keys copiada (solo túnel).',
+        ),
+        child: const Text('Copiar línea solo túnel'),
+      ),
+      TextButton(
+        onPressed: loading ? null : () => installKey(value, remove: false),
+        child: const Text('Instalar en servidor'),
+      ),
+      TextButton(
+        onPressed: loading ? null : () => installKey(value, remove: true),
+        child: const Text('Retirar del servidor'),
+      ),
+    ],
+  ];
+
   Widget section(bool profile, List<Json> values) => Card(
     child: Padding(
       padding: const EdgeInsets.all(16),
@@ -94,10 +225,22 @@ class _SshPageState extends State<SshPage> {
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: loading ? null : () => edit(profile),
-            icon: Icon(profile ? Icons.add : Icons.file_open_outlined),
-            label: Text(profile ? 'Añadir salto' : 'Importar clave'),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              if (!profile)
+                FilledButton.icon(
+                  onPressed: loading ? null : generate,
+                  icon: const Icon(Icons.vpn_key_outlined),
+                  label: const Text('Generar clave'),
+                ),
+              (profile ? FilledButton.icon : OutlinedButton.icon)(
+                onPressed: loading ? null : () => edit(profile),
+                icon: Icon(profile ? Icons.add : Icons.file_open_outlined),
+                label: Text(profile ? 'Añadir salto' : 'Importar clave'),
+              ),
+            ],
           ),
           if (values.isEmpty)
             Padding(
@@ -105,7 +248,7 @@ class _SshPageState extends State<SshPage> {
               child: Text(
                 profile
                     ? 'Todavía no hay saltos guardados.'
-                    : 'Todavía no hay claves importadas.',
+                    : 'Todavía no hay claves. Genera una en el dispositivo o importa un archivo.',
               ),
             ),
           for (final value in values)
@@ -121,11 +264,12 @@ class _SshPageState extends State<SshPage> {
                   SelectableText(
                     profile
                         ? '${value['username']}@${value['host']}:${value['port']}\n${value['authMethod'] == 'private-key' ? 'Clave: ${value['keyName']}' : 'Contraseña cifrada'}\nHuella: ${value['hostKeyFingerprint']}'
-                        : '${value['keyType']} · ${value['usageCount'] ?? 0} saltos\n${value['fingerprint']}',
+                        : '${value['keyType']} · ${value['generated'] == true ? 'generada en el dispositivo' : 'importada'} · ${value['usageCount'] ?? 0} saltos\n${value['fingerprint']}',
                   ),
                   Wrap(
                     spacing: 8,
                     children: [
+                      if (!profile) ...keyActions(value),
                       TextButton(
                         onPressed: loading ? null : () => edit(profile, value),
                         child: Text('Editar ${value['name']}'),
@@ -518,5 +662,102 @@ class _SshKeyFormState extends State<SshKeyForm> {
         ),
       ),
     ),
+  );
+}
+
+/// Genera el par en Android. La clave privada nunca llega a Flutter.
+class SshKeyGenerateDialog extends StatefulWidget {
+  const SshKeyGenerateDialog({super.key, required this.gateway});
+  final DatabaseGateway gateway;
+  @override
+  State<SshKeyGenerateDialog> createState() => _SshKeyGenerateDialogState();
+}
+
+class _SshKeyGenerateDialogState extends State<SshKeyGenerateDialog> {
+  final formKey = GlobalKey<FormState>();
+  final name = TextEditingController();
+  String algorithm = 'ed25519';
+  bool busy = false;
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  Future<void> generate() async {
+    if (!formKey.currentState!.validate()) return;
+    setState(() => busy = true);
+    try {
+      final created = jsonMap(
+        await widget.gateway.call('generateSshKey', {
+          'name': name.text.trim(),
+          'algorithm': algorithm,
+        }),
+      );
+      if (mounted) Navigator.pop(context, created);
+    } catch (failure) {
+      if (mounted) {
+        setState(() => busy = false);
+        showMessage(context, failure.toString());
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Generar clave SSH'),
+    scrollable: true,
+    content: Form(
+      key: formKey,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'La clave privada se crea y se guarda cifrada con Android Keystore en este dispositivo y no se puede exportar ni copiar. Si desinstalas la app o borras sus datos se pierde: conserva otro acceso al servidor.',
+          ),
+          const SizedBox(height: 16),
+          TextFormField(
+            controller: name,
+            enabled: !busy,
+            decoration: const InputDecoration(labelText: 'Nombre de la clave'),
+            validator: _required,
+          ),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<String>(
+            initialValue: algorithm,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Algoritmo'),
+            items: const [
+              DropdownMenuItem(
+                value: 'ed25519',
+                child: Text('Ed25519 (recomendado)'),
+              ),
+              DropdownMenuItem(
+                value: 'rsa',
+                child: Text('RSA 3072 (servidores antiguos)'),
+              ),
+            ],
+            onChanged: busy
+                ? null
+                : (value) => setState(() => algorithm = value!),
+          ),
+          if (busy) ...[
+            const SizedBox(height: 16),
+            const LinearProgressIndicator(),
+          ],
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: busy ? null : () => Navigator.pop(context),
+        child: const Text('Cancelar'),
+      ),
+      FilledButton(
+        onPressed: busy ? null : generate,
+        child: const Text('Generar'),
+      ),
+    ],
   );
 }
