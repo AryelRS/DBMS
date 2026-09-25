@@ -16,7 +16,7 @@ Se reutiliza el motor Android mediante un puente Flutter, conservando almacenami
 | 1. Motor Android | Puente, motor, cifrado y seguridad integrados; APK compilado | Completada; integración con servidores reales en fase 5 |
 | 2. Interfaz Flutter | Catálogo, formulario, consultas y exploración en móvil/tableta | Implementada; 14 pruebas Flutter aprobadas; dispositivo físico pendiente |
 | 3. Notificaciones | Pushwoosh/HMS opcional; verificar ausencia GMS/FCM | Integración y auditoría completadas; recepción real pendiente |
-| 4. Paridad | Completar matriz, edición transaccional, SSH, diagnósticos y exportaciones | Pendiente |
+| 4. Paridad | Completar matriz, edición transaccional, SSH, diagnósticos y exportaciones | En curso: SSH, scripts SQL, estructura y edición de filas comprobados en el teléfono |
 | 5. Validación y distribución | Integraciones reales, dispositivos Google/Huawei, accesibilidad y firma | Pendiente |
 
 ## Registro de las sesiones del 24 y 25 de septiembre
@@ -150,12 +150,57 @@ Prueba real en el teléfono (`secretos_pruebas.py ejecutar -d 1ea64fa8 -- --plai
 
 La rama TLS de PostgreSQL («S») no pudo probarse con un servidor real: ningún destino disponible la ofrece. Está cubierta por JUnit con un servidor TLS local (certificado de `keytool`), que comprueba el `close_notify`. Ninguna contraseña de los destinos aparece en la salida ni en 66.121 líneas de logcat. Comprobaciones en el worktree: `flutter analyze` sin avisos, formato Dart, 72 pruebas Flutter, 59 JUnit (11 del túnel) y APK de depuración compilado por el script.
 
+## Manipulación de datos (25 de septiembre, noche)
+
+Se revisó cómo lo resolvía el original (`TableDataBrowser.vue`, `MetadataBrowser.vue`, `CreateTableEditor.vue`, `QueryWorkbench.vue`) y se mejoraron sus fallos: allí los filtros concatenaban literales, el orden no desempataba por clave, los scripts dependían del controlador (MariaDB los rechaza sin `allowMultiQueries`), el esquema elegido no se aplicaba y buena parte de la estructura de tablas era código inalcanzable.
+
+**Entregado.**
+- **Motor:** método de puente `script` (`DirectJdbcScriptRunner`): sentencias en una conexión dedicada, con parada en error, transacción opcional con reversión, cancelación y resultados por sentencia. La seguridad se valida antes de abrir la conexión. `query` aplica `search_path` en PostgreSQL con `set_config('search_path', quote_ident(?), false)` y lo restaura antes de devolver la conexión al grupo (`Connection.setSchema` no existe en el `android.jar`). Además, abrir/guardar/compartir `.sql` en `ResultFilesBridge`.
+- **Consola:** divisor por motor (cadenas, `E'...'`, comentarios, dollar-quoting, `DELIMITER`, `GO`), «Ejecutar» sobre selección o sentencia bajo el cursor, «Ejecutar script», formateador que conserva cadenas y comentarios, tarjetas por sentencia con línea y botón para ubicar el error.
+- **Tablas:** página con «Datos» y «Estructura» (columnas, índices, claves foráneas); vistas de solo consulta.
+  - Filtros por columna siempre parametrizados (LIKE con `ESCAPE '!'`; en PostgreSQL, números y booleanos tipados y `CAST(... AS TEXT)` solo para tipos no textuales).
+  - Orden con desempate por clave primaria y página de 20 a 100 filas.
+  - Edición desde la hoja de celda o el formulario, con cambios fusionados por fila.
+  - Barra fija de cambios pendientes y revisión con el SQL parametrizado.
+- **Pruebas reales:** `scripts/pruebas_datos.py` (Docker + `adb reverse`, contraseñas aleatorias fuera del repositorio) e `integration_test/datos_real_test.dart`.
+
+**Defectos que solo aparecieron en el teléfono**, ya corregidos:
+- pgJDBC 42.7.13 llama a `closeOnCompletion()` (JDBC 4.1) por las interfaces `java.sql` desde `PgDatabaseMetaData`. En Android fallaban **todos los metadatos de PostgreSQL y las transacciones de filas** («No interface method closeOnCompletion()»). `android/db-drivers.gradle` reescribe con ASM las dos llamadas hacia `PgStatement` y un JUnit comprueba el bytecode empaquetado. Un análisis del pool de constantes de los tres controladores contra el `android.jar` 36 no encontró otras llamadas ausentes en las rutas usadas; quedan sin uso `BatchUpdateException` con `long[]` y `Time.toLocalTime` (pgJDBC) y `SQLType` (MariaDB).
+- Las tarjetas de resultado del script trataban `extra_results` como lista (el motor envía un entero) y no se dibujaban.
+- «Revisar y confirmar» quedaba al final de 30 filas, fuera de pantalla; ahora está en una barra fija.
+
+**Prueba real**: Redmi Note 9S (Android 12). PostgreSQL 16 y MariaDB 11.4.13 en Docker, expuestos al teléfono con `adb reverse`. Comando: `scripts/pruebas_datos.py iniciar` y luego `ejecutar -d 1ea64fa8`. Resultado: 11/11 pruebas.
+
+| Caso | Resultado real (PostgreSQL y MariaDB) |
+| --- | --- |
+| Metadatos | Tablas/vistas, `id` PK autoincremental, índice y FK de `pedidos`, PK compuesta de `lineas` |
+| SQL de tabla (`buildTableQuery`) | LIKE con `%_` literal, `saldo > 600`, fecha exacta y por prefijo, booleano + NULL, orden descendente con página, nombres con comillas; en PostgreSQL también uuid y jsonb |
+| Esquema | Consulta sin calificar con esquema `ventas`; tres consultas posteriores del grupo vuelven a `public` |
+| Scripts | 4 sentencias con `;` dentro de cadenas; transacción revertida por clave duplicada (sin rastro de la primera inserción); continuar tras error; confirmación; lectura; rechazos de solo lectura, conexión de lectura y producción sin nombre; cancelación de `pg_sleep(20)`/`SLEEP(20)` en unos 2 s |
+| Transacción de filas | Insertar, actualizar, reversión íntegra si un cambio afecta 0 filas, PK compuesta, nombres `"Productos Especiales"`/`"Código"` |
+| Interfaz (PostgreSQL) | Explorar → `ventas.clientes` → editar celda → revisar → confirmar (verificado en la base); «Abrir en consola» → script de 2 sentencias en modo escritura con confirmación (verificado en la base) |
+
+Ninguna de las dos contraseñas aparece en la salida de las pruebas ni en 83.684 líneas de logcat.
+
+**Comprobaciones:**
+- Flutter: formato Dart, `flutter analyze` sin avisos y 142 pruebas.
+- JUnit: 84 (19 del ejecutor de scripts y 1 del bytecode de pgJDBC).
+- Auditoría de `debugRuntimeClasspath` y `releaseRuntimeClasspath` sin Firebase/GMS (ASM solo está en el classpath de compilación).
+- APK de depuración compilado e instalado por la prueba de integración.
+
+**Memoria**: el equipo tiene 14 GB y el daemon Gradle del proyecto usa `-Xmx8G`. Con el servidor Java de VS Code y varias sesiones, se agotó la memoria y VS Code se reinició dos veces. Conviene lanzar Gradle con `--no-daemon -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m"`.
+
 ## Pendientes priorizados
 
 0. Seguridad (ver `SEGURIDAD.md`): excluir componentes Huawei/Pushwoosh exportados cuando no estén configurados (S4, S5); confirmar la huella SSH en el primer uso (S6); opción `FLAG_SECURE` (S10); AAD en la bóveda con migración (S11).
 1. Próxima entrega de interfaz: administrar saltos SSH y claves, importar archivos mediante el selector nativo y seleccionar el salto desde el formulario. Reutilizar los métodos del puente existentes, sin devolver claves a Flutter; añadir pruebas de selección y conservación de credenciales. La integración inicial está terminada; no repetir su creación.
-2. Revisar cada capacidad de `PARIDAD.md` con bases de datos desechables; registrar versión del servidor y dispositivo.
-3. Validar solo lectura, protección de producción, transacciones y cancelación con conexiones reales.
+2. Datos, siguiente entrega:
+   - Autocompletado SQL desde metadatos.
+   - Diseñador visual de tablas (CREATE TABLE con vista previa y ejecución por la consola).
+   - Exportación completa, no solo de la página visible.
+   - SQL Server real: el equipo no tiene memoria para su contenedor.
+   - Validar en el teléfono diagnósticos, paginación de la consola y abrir/guardar `.sql` con el selector real.
+3. Revisar el resto de `PARIDAD.md` con bases desechables (`scripts/pruebas_datos.py`) y registrar versión del servidor y dispositivo.
 4. Completar administración avanzada y traducir mensajes heredados visibles al usuario.
 5. Configurar Pushwoosh/HMS fuera de Git y probar recepción con app activa, en segundo plano y cerrada.
 6. Probar móvil/tableta físicos, teclado, orientación, texto ampliado y retorno.
@@ -191,6 +236,11 @@ Los commits locales conservan el detalle de cambios. Esta primera etapa deja una
 - `11e5c2b`: prueba de integración de conexiones reales en dispositivo.
 - `ab3dabe`, `cd281be`, `48f0ba1`: trabajo pendiente de otra sesión (parámetros y exportación; edición, diagnósticos y NoSQL; saltos SSH y proxy).
 - `c4c4cc1`: selector del método de conexión en el formulario.
+- `ae0ec8a`: método `script` y `search_path` en el motor; archivos `.sql`.
+- `03c7f94`: metadatos de pgJDBC compatibles con el `java.sql` de Android.
+- `73b6c2e`: scripts SQL en la consola.
+- `228bade`: estructura de tablas, filtros, orden y edición de filas.
+- `431f5bb`: pruebas de datos en el teléfono con bases desechables.
 
 ## Artefacto comprobado al cierre
 

@@ -28,6 +28,13 @@ Separar creación de conexiones JDBC, metadatos, consultas, transacciones y diag
 
 Los almacenes usan Keystore/AES-GCM para contraseñas, claves y cadenas sensibles. Android verifica permisos de escritura y producción. Las mutaciones de filas utilizan metadatos actuales, parámetros y transacciones con reversión íntegra. La UI presenta confirmaciones, pero el motor conserva la autoridad para rechazar solicitudes inseguras.
 
+### Datos relacionales
+
+- **Consultas y scripts.** `query` ejecuta una sentencia paginada. `script` (`DirectJdbcScriptRunner`) recibe las sentencias ya divididas por Flutter (`lib/features/query/sql_script.dart`) y las ejecuta en una conexión dedicada, nunca del grupo. Clasifica todas con `DirectSqlSafety` antes de conectar. En solo lectura, una sola sentencia de escritura rechaza el script completo. Devuelve un resultado por sentencia y respeta `stopOnError`, `transaction` y `cancel`.
+- **Esquema.** En PostgreSQL, el esquema se aplica con `set_config('search_path', quote_ident(?), false)`: el `android.jar` no expone `Connection.setSchema`. En el grupo se restaura con `RESET search_path`; si falla, la conexión se descarta.
+- **Tablas.** `lib/features/browse/relational/table_sql.dart` construye el SQL con identificadores delimitados y valores siempre como parámetros JDBC. La edición envía cambios estructurados a `tableTransaction`, que vuelve a leer los metadatos y exige exactamente una fila por cambio.
+- **pgJDBC en Android.** `android/db-drivers.gradle` reescribe con ASM, al preparar el JAR, las llamadas a `closeOnCompletion()` de `PgDatabaseMetaData` hacia `PgStatement`: la interfaz `java.sql` de Android no tiene ese método (JDBC 4.1). Al actualizar controladores hay que repetir el análisis de métodos `java.sql` ausentes.
+
 Preservar TLS y huellas SSH. MongoDB incluye en su URI el enrutamiento y no se combina con los túneles SSH/HTTP del original. Redis Cluster y Sentinel no forman parte de la paridad original. etcd necesita JSON Gateway v3.
 
 ### Métodos de conexión, TLS y diagnóstico
