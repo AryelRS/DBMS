@@ -393,7 +393,7 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
                     call.getString("executionId", ""),
                     call.getInt("offset", 0),
                     call.getInt("pageSize", 50),
-                    readOnly);
+                    readOnly, call.getArray("parameters"));
         });
     }
 

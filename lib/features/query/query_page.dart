@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../../core/database_gateway.dart';
 import '../../core/workspace.dart';
 import '../../core/widgets.dart';
+import 'sql_parameters.dart';
+import 'result_export.dart';
 
 class QueryPage extends StatefulWidget {
   const QueryPage({super.key, required this.workspace});
@@ -14,6 +16,7 @@ class _QueryPageState extends State<QueryPage> {
   final sql = TextEditingController();
   final database = TextEditingController();
   final schema = TextEditingController();
+  final parameters = TextEditingController();
   bool running = false;
   bool writeMode = false;
   String? executionId;
@@ -28,23 +31,39 @@ class _QueryPageState extends State<QueryPage> {
     sql.dispose();
     database.dispose();
     schema.dispose();
+    parameters.dispose();
     super.dispose();
   }
 
-  Future<void> execute({bool next = false}) async {
+  Future<void> execute({bool next = false, bool explain = false}) async {
     final connection = widget.workspace.selected;
     if (connection == null || running || (!next && sql.text.trim().isEmpty)) {
       return;
     }
     if (next && executedRequest == null) return;
-    final write = next ? false : writeMode && connection['readOnly'] != true;
+    final write = (next || explain)
+        ? false
+        : writeMode && connection['readOnly'] != true;
+    PreparedSql? prepared;
+    if (!next) {
+      try {
+        prepared = prepareSql(sql.text.trim(), parameters.text);
+      } on FormatException catch (failure) {
+        showMessage(context, failure.message);
+        return;
+      }
+    }
     final request = next
         ? Map<String, dynamic>.from(executedRequest!)
         : <String, dynamic>{
             'connectionId': connection['id'],
             'database': database.text.trim(),
             'schema': schema.text.trim(),
-            'sql': sql.text.trim(),
+            'sql': explain ? 'EXPLAIN ${prepared!.sql}' : prepared!.sql,
+            if (prepared.values.isNotEmpty) 'parameters': prepared.values,
+            'sourceSql': sql.text.trim(),
+            'parametersJson': parameters.text,
+            'explain': explain,
             'readOnly': !write,
             'confirmedWrite': write,
             'productionConfirmation':
@@ -105,14 +124,15 @@ class _QueryPageState extends State<QueryPage> {
         setState(() => error = failure);
       }
     } finally {
-      if (!next) {
+      if (!next && !explain) {
         try {
           await widget.workspace.record({
             'connectionId': request['connectionId'],
             'connectionName': connection['name'],
             'database': request['database'],
             'schema': request['schema'],
-            'sql': request['sql'],
+            'sql': request['sourceSql'] ?? request['sql'],
+            'parametersJson': request['parametersJson'] ?? '',
             'success': success,
             'error': failure,
             'executionTimeMs': watch.elapsedMilliseconds,
@@ -128,6 +148,22 @@ class _QueryPageState extends State<QueryPage> {
       }
       if (mounted && generation == requestGeneration) {
         setState(() => running = false);
+      }
+    }
+  }
+
+  Future<void> exportPage(String mode) async {
+    if (result == null) return;
+    try {
+      final message = await const ResultExporter().export(
+        result!,
+        csv: mode.contains('csv'),
+        share: mode.startsWith('share'),
+      );
+      if (mounted) showMessage(context, message);
+    } catch (_) {
+      if (mounted) {
+        showMessage(context, 'No se pudo exportar la página de resultados.');
       }
     }
   }
@@ -178,6 +214,7 @@ class _QueryPageState extends State<QueryPage> {
         'id': DateTime.now().microsecondsSinceEpoch.toString(),
         'name': name.text.trim(),
         'sql': sql.text,
+        'parametersJson': parameters.text,
         'connectionId': widget.workspace.selectedId,
         'database': database.text,
         'schema': schema.text,
@@ -272,6 +309,7 @@ class _QueryPageState extends State<QueryPage> {
       setState(() {
         lastConnection = widget.workspace.selectedId;
         sql.text = '${chosen['sql']}';
+        parameters.text = '${chosen['parametersJson'] ?? ''}';
         database.text = '${chosen['database'] ?? ''}';
         schema.text = '${chosen['schema'] ?? ''}';
         result = null;
@@ -372,6 +410,28 @@ class _QueryPageState extends State<QueryPage> {
             hintText: 'SELECT * FROM mi_tabla LIMIT 50;',
           ),
         ),
+        ExpansionTile(
+          title: const Text('Parámetros JSON'),
+          subtitle: const Text(
+            'Usa :nombre, \${nombre} o {{nombre}} en el SQL.',
+          ),
+          tilePadding: EdgeInsets.zero,
+          children: [
+            TextField(
+              controller: parameters,
+              enabled: !running,
+              minLines: 2,
+              maxLines: 8,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(
+                labelText: 'Valores de parámetros',
+                hintText: '{"nombre": "ejemplo"}',
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+        ),
         if (connection['readOnly'] != true)
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -396,6 +456,12 @@ class _QueryPageState extends State<QueryPage> {
               icon: const Icon(Icons.play_arrow),
               label: const Text('Ejecutar'),
             ),
+            if (['postgres', 'mysql'].contains(connection['dbType']))
+              OutlinedButton.icon(
+                onPressed: running ? null : () => execute(explain: true),
+                icon: const Icon(Icons.account_tree_outlined),
+                label: const Text('Plan de ejecución'),
+              ),
             if (running)
               OutlinedButton.icon(
                 onPressed: cancel,
@@ -439,6 +505,39 @@ class _QueryPageState extends State<QueryPage> {
             '${result!['affected_rows'] ?? 0} filas afectadas · Página ${offset ~/ 50 + 1}',
           ),
           const SizedBox(height: 12),
+          PopupMenuButton<String>(
+            tooltip: 'Exportar la página visible',
+            onSelected: exportPage,
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'save-csv',
+                child: Text('Guardar página CSV'),
+              ),
+              PopupMenuItem(
+                value: 'save-json',
+                child: Text('Guardar página JSON'),
+              ),
+              PopupMenuItem(
+                value: 'share-csv',
+                child: Text('Compartir página CSV'),
+              ),
+              PopupMenuItem(
+                value: 'share-json',
+                child: Text('Compartir página JSON'),
+              ),
+            ],
+            child: const Padding(
+              padding: EdgeInsets.all(12),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.ios_share),
+                  SizedBox(width: 8),
+                  Text('Exportar página'),
+                ],
+              ),
+            ),
+          ),
           QueryTable(result: result!),
           if (result!['truncated'] == true)
             const Padding(

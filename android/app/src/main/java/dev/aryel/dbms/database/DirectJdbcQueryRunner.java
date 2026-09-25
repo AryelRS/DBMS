@@ -6,6 +6,8 @@ package dev.aryel.dbms.database;
 
 
 import org.json.JSONObject;
+import org.json.JSONArray;
+import java.sql.PreparedStatement;
 
 import java.math.BigDecimal;
 import java.sql.Blob;
@@ -31,16 +33,31 @@ final class DirectJdbcQueryRunner {
 
     BridgeObject execute(JSONObject config, String database, String schema, String sql,
                      String executionId, int offset, int pageSize, boolean readOnly) throws Exception {
+        return execute(config, database, schema, sql, executionId, offset, pageSize, readOnly, null);
+    }
+
+    BridgeObject execute(JSONObject config, String database, String schema, String sql,
+                     String executionId, int offset, int pageSize, boolean readOnly,
+                     JSONArray parameters) throws Exception {
+        offset = Math.max(0, Math.min(500, offset));
+        pageSize = Math.max(1, Math.min(500, pageSize));
         long started = System.nanoTime();
         try (Connection connection = readOnly
                 ? pool.borrow(config, database)
                 : DirectJdbcConnectionFactory.open(config, database)) {
             connection.setReadOnly(readOnly);
-            try (Statement statement = connection.createStatement()) {
+            try (Statement statement = parameters == null ? connection.createStatement()
+                    : connection.prepareStatement(sql)) {
                 statement.setQueryTimeout(Math.max(1, config.optInt("queryTimeoutSecs", 60)));
                 statement.setMaxRows(Math.min(MAX_ROWS, Math.max(1, offset + pageSize + 1)));
                 if (executionId != null && !executionId.isEmpty()) runningStatements.put(executionId, statement);
-                boolean hasRows = statement.execute(sql);
+                boolean hasRows;
+                if (parameters == null) {
+                    hasRows = statement.execute(sql);
+                } else {
+                    bindParameters((PreparedStatement) statement, parameters);
+                    hasRows = ((PreparedStatement) statement).execute();
+                }
                 BridgeArray columns = new BridgeArray();
                 BridgeArray rows = new BridgeArray();
                 int affected = 0;
@@ -78,6 +95,17 @@ final class DirectJdbcQueryRunner {
             } finally {
                 if (executionId != null) runningStatements.remove(executionId);
             }
+        }
+    }
+
+    static void bindParameters(PreparedStatement statement, JSONArray parameters) throws Exception {
+        if (parameters.length() > 1000) throw new IllegalArgumentException("Máximo 1000 parámetros por consulta.");
+        for (int i = 0; i < parameters.length(); i++) {
+            Object value = parameters.get(i);
+            if (value == JSONObject.NULL) value = null;
+            if (value != null && !(value instanceof String || value instanceof Number || value instanceof Boolean))
+                throw new IllegalArgumentException("Los parámetros SQL deben ser valores simples.");
+            statement.setObject(i + 1, value);
         }
     }
 
