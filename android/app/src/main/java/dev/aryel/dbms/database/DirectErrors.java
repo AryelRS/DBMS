@@ -11,7 +11,9 @@ final class DirectErrors {
         if (message == null) return "Error de conexión a la base de datos";
         return message
                 .replaceAll("(?i)([a-z][a-z0-9+.-]*://)[^\\s/@]+@", "$1[credenciales]@")
-                .replaceAll("(?i)((?:password|passwd|pwd|token|secret|passphrase)\\s*[=:]\\s*)[^\\s;&,]+", "$1[oculto]");
+                // «using password: YES/NO» de MySQL solo indica si se envió contraseña.
+                .replaceAll("(?i)((?:password|passwd|pwd|token|secret|passphrase)\\s*[=:]\\s*)(?!(?:YES|NO)\\)(?:[\\s;&,]|$))[^\\s;&,]+",
+                        "$1[oculto]");
     }
 
     static String friendlyMessage(Throwable error) {

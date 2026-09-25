@@ -5,6 +5,7 @@
 package dev.aryel.dbms.database;
 
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.Arrays;
@@ -30,11 +31,40 @@ final class DirectConnectionValidator {
                 .put("ssl", config.optBoolean("ssl"))
                 .put("sshEnabled", config.optBoolean("sshEnabled", false))
                 .put("proxyEnabled", config.optBoolean("proxyEnabled", false))
+                .put("connectionMode", connectionMode(config))
                 .put("sslMode", config.optString("sslMode", "verify-full"))
                 .put("readOnly", config.optBoolean("readOnly"))
                 .put("isProduction", config.optBoolean("isProduction"))
                 .put("connectTimeoutSecs", config.optInt("connectTimeoutSecs", 10))
                 .put("queryTimeoutSecs", config.optInt("queryTimeoutSecs", 60));
+    }
+
+    static String connectionMode(JSONObject config) {
+        return config.optBoolean("sshEnabled", false) ? "ssh"
+                : config.optBoolean("proxyEnabled", false) ? "proxy" : "direct";
+    }
+
+    /**
+     * Traduce el método de conexión explícito a los indicadores del transporte.
+     * «ssh» conserva {@code proxyEnabled} para alcanzar el servidor SSH mediante proxy HTTP.
+     */
+    static JSONObject normalizeTransport(JSONObject draft) throws JSONException {
+        if (!draft.has("connectionMode") || draft.isNull("connectionMode")) return draft;
+        String mode = draft.optString("connectionMode");
+        switch (mode) {
+            case "direct":
+                draft.put("sshEnabled", false).put("proxyEnabled", false);
+                break;
+            case "ssh":
+                draft.put("sshEnabled", true);
+                break;
+            case "proxy":
+                draft.put("sshEnabled", false).put("proxyEnabled", true);
+                break;
+            default:
+                throw new IllegalArgumentException("Método de conexión no admitido: " + mode);
+        }
+        return draft;
     }
 
     static void validateDraft(JSONObject draft) {
@@ -46,6 +76,19 @@ final class DirectConnectionValidator {
         String type = draft.optString("dbType");
         if (!SUPPORTED_DATABASES.contains(type)) {
             throw new IllegalArgumentException("Se admiten PostgreSQL, MySQL/MariaDB, SQL Server, Redis, MongoDB y etcd");
+        }
+        if (draft.has("connectTimeoutSecs")
+                && (draft.optInt("connectTimeoutSecs") < 1 || draft.optInt("connectTimeoutSecs") > 300)) {
+            throw new IllegalArgumentException("El tiempo de espera de conexión debe estar entre 1 y 300 segundos");
+        }
+        if (type.equals("postgres") || type.equals("mysql")) {
+            DirectJdbcConnectionFactory.effectiveSslMode(
+                    type, draft.optBoolean("ssl", false), draft.optString("sslMode", "verify-full"));
+        }
+        String rootCert = draft.optString("sslRootCert").trim();
+        if (!rootCert.isEmpty() && (!rootCert.startsWith("-----BEGIN CERTIFICATE-----")
+                || rootCert.length() > 64 * 1024)) {
+            throw new IllegalArgumentException("El certificado CA debe estar en formato PEM y ocupar como máximo 64 KB");
         }
         if (type.equals("redis")) {
             String database = DirectJson.optionalDatabase(draft).trim();

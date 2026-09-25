@@ -121,7 +121,10 @@ final class DirectTransport {
 
         try {
             session.connect(timeoutMillis(config));
+            DirectTraceSocketFactory.noteSshHostKey(sha256Fingerprint(session.getHostKey()));
             int localPort = session.setPortForwardingL("127.0.0.1", 0, targetHost, targetPort);
+            DirectTraceSocketFactory.noteTunnel("SSH " + session.getHost() + ":" + session.getPort()
+                    + " autenticado; reenvío 127.0.0.1:" + localPort + " → " + targetHost + ":" + targetPort);
             return new Route("127.0.0.1", localPort, session::disconnect);
         } catch (Exception error) {
             session.disconnect();
@@ -150,6 +153,17 @@ final class DirectTransport {
             throw error.getCause();
         } finally {
             if (closes && closed.compareAndSet(false, true)) route.close();
+        }
+    }
+
+    private static String sha256Fingerprint(HostKey hostKey) {
+        if (hostKey == null) return "";
+        try {
+            byte[] blob = Base64.decode(hostKey.getKey(), Base64.DEFAULT);
+            return "SHA256:" + Base64.encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(blob), Base64.NO_WRAP).replace("=", "");
+        } catch (Exception error) {
+            return "";
         }
     }
 
@@ -249,6 +263,8 @@ final class DirectTransport {
                 outbound.connect(new InetSocketAddress(proxyHost, proxyPort), timeoutMillis);
                 outbound.setSoTimeout(timeoutMillis);
                 negotiate(outbound);
+                DirectTraceSocketFactory.noteTunnel("Proxy HTTP " + proxyHost + ":" + proxyPort
+                        + " aceptó CONNECT hacia " + targetHost + ":" + targetPort);
                 outbound.setSoTimeout(0);
 
                 Thread upstream = new Thread(
@@ -257,7 +273,9 @@ final class DirectTransport {
                 upstream.setDaemon(true);
                 upstream.start();
                 pumpAndClose(outbound, inbound);
-            } catch (IOException ignored) {
+            } catch (IOException error) {
+                DirectTraceSocketFactory.noteTunnelError("Proxy HTTP " + proxyHost + ":" + proxyPort + ": "
+                        + error.getClass().getSimpleName() + ": " + DirectErrors.redact(error.getMessage()));
                 closeSocket(inbound);
                 closeSocket(outbound);
             }

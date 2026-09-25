@@ -11,12 +11,47 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Properties;
 
 final class DirectJdbcConnectionFactory {
+    /** Modos TLS que pgJDBC implementa y la interfaz ofrece para PostgreSQL. */
+    static final List<String> POSTGRES_SSL_MODES = Arrays.asList(
+            "disable", "prefer", "require", "verify-ca", "verify-full");
+    /** MariaDB Connector/J 3.x no tiene modo «prefer»: solo disable, trust, verify-ca y verify-full. */
+    static final List<String> MYSQL_SSL_MODES = Arrays.asList(
+            "disable", "require", "verify-ca", "verify-full");
+
     private DirectJdbcConnectionFactory() {}
 
+    /**
+     * Modo TLS efectivo de PostgreSQL y MySQL. Conserva el contrato anterior
+     * ({@code ssl=false} desactiva TLS y «required» equivale a «require»).
+     */
+    static String effectiveSslMode(String type, boolean ssl, String sslMode) {
+        String mode = sslMode == null || sslMode.trim().isEmpty() ? "verify-full" : sslMode.trim();
+        if ("required".equals(mode)) mode = "require";
+        if (!ssl) return "disable";
+        List<String> supported = "postgres".equals(type) ? POSTGRES_SSL_MODES
+                : "mysql".equals(type) ? MYSQL_SSL_MODES : null;
+        if (supported != null && !supported.contains(mode)) {
+            throw new IllegalArgumentException("mysql".equals(type) && "prefer".equals(mode)
+                    ? "MariaDB Connector/J no admite el modo TLS «prefer»; elige desactivado, require, verify-ca o verify-full"
+                    : "Modo TLS no admitido para este motor: " + mode);
+        }
+        return mode;
+    }
+
     static Connection open(JSONObject config, String requestedDatabase) throws Exception {
+        return open(config, requestedDatabase, false);
+    }
+
+    /**
+     * @param traced registra DNS/TCP del socket real del controlador para la
+     *               prueba de conexión; no abre conexiones adicionales.
+     */
+    static Connection open(JSONObject config, String requestedDatabase, boolean traced) throws Exception {
         String type = config.optString("dbType");
         String host = config.optString("host");
         int port = config.optInt("port");
@@ -62,7 +97,21 @@ final class DirectJdbcConnectionFactory {
                 properties,
                 type,
                 config.optBoolean("ssl", false),
-                config.optString("sslMode", "verify-full"));
+                config.optString("sslMode", "verify-full"),
+                config.optString("sslRootCert").trim());
+        boolean tunneled = connectionString.isEmpty() && !route.host.equals(host);
+        if (type.equals("postgres") && tunneled && "verify-full".equals(properties.getProperty("sslmode"))) {
+            // El túnel expone 127.0.0.1; verify-full debe comprobar el servidor configurado.
+            properties.setProperty("sslhostnameverifier", DirectTunnelHostnameVerifier.class.getName());
+            properties.setProperty(DirectTunnelHostnameVerifier.PROPERTY, host);
+        }
+        if (type.equals("mysql") && tunneled && "verify-full".equals(properties.getProperty("sslMode"))) {
+            properties.setProperty(DirectTunnelHostnameVerifier.PROPERTY, host);
+        }
+        if (traced && (type.equals("postgres") || type.equals("mysql"))) {
+            // Ambos controladores instancian la fábrica por nombre y conectan con ella su socket TCP.
+            properties.setProperty("socketFactory", DirectTraceSocketFactory.class.getName());
+        }
         DriverManager.setLoginTimeout(Math.max(1, config.optInt("connectTimeoutSecs", 10)));
         try {
             return DirectTransport.attach(DriverManager.getConnection(url, properties), route);
@@ -74,26 +123,41 @@ final class DirectJdbcConnectionFactory {
     }
 
     static void applySecurityProperties(Properties properties, String type, boolean ssl, String sslMode) {
+        applySecurityProperties(properties, type, ssl, sslMode, "");
+    }
+
+    /**
+     * @param rootCert CA PEM opcional; en verify-ca/verify-full sustituye al almacén
+     *                 de Android como única autoridad de confianza de esta conexión.
+     */
+    static void applySecurityProperties(
+            Properties properties, String type, boolean ssl, String sslMode, String rootCert) {
         if (type.equals("sqlserver")) {
             properties.setProperty(
                     "ssl",
                     !ssl ? "off" : sslMode.equals("required") ? "require" : "authenticate");
             return;
         }
-        if (ssl) {
+        String mode = effectiveSslMode(type, ssl, sslMode);
+        if (!mode.equals("disable")) {
             if (type.equals("postgres")) {
-                // El contrato compartido usa «required»; pgJDBC requiere «require».
-                properties.setProperty("sslmode", sslMode.equals("required") ? "require" : sslMode);
-                if (sslMode.equals("verify-full") || sslMode.equals("verify-ca")) {
+                // «prefer» intenta TLS y continúa sin cifrado si el servidor no lo admite,
+                // igual que el valor predeterminado de pgJDBC/libpq; nunca verifica identidad.
+                properties.setProperty("sslmode", mode);
+                if (mode.startsWith("verify-") && !rootCert.isEmpty()) {
+                    properties.setProperty("sslfactory", DirectPemSslFactory.class.getName());
+                    properties.setProperty(DirectPemSslFactory.PROPERTY, rootCert);
+                } else if (mode.startsWith("verify-")) {
                     // Usar la confianza TLS del sistema Android; no buscar ~/.postgresql/root.crt.
                     properties.setProperty("sslfactory", "org.postgresql.ssl.DefaultJavaSSLFactory");
                 }
             }
             if (type.equals("mysql")) {
-                properties.setProperty(
-                        "sslMode",
-                        sslMode.equals("required") ? "trust"
-                                : sslMode.equals("verify-ca") ? "verify-ca" : "verify-full");
+                properties.setProperty("sslMode", mode.equals("require") ? "trust" : mode);
+                // El verificador de nombres del controlador necesita JNDI (LdapName), ausente en Android.
+                if (mode.equals("verify-full")) properties.setProperty("tlsSocketType", DirectMariaDbTlsPlugin.TYPE);
+                // MariaDB Connector/J acepta el PEM literal como certificado de confianza.
+                if (mode.startsWith("verify-") && !rootCert.isEmpty()) properties.setProperty("serverSslCert", rootCert);
             }
             return;
         }

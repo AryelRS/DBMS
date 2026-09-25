@@ -6,6 +6,7 @@ package dev.aryel.dbms.database;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 
 import android.content.Context;
@@ -19,8 +20,6 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
-import java.sql.SQLException;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -251,6 +250,8 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
             BridgeObject result = DirectConnectionValidator.summary(config);
             result.put("username", config.optString("username"));
             result.put("hasPassword", !config.optString("password").isEmpty());
+            // Certificado público de la CA: no es secreto y se edita en el formulario.
+            result.put("sslRootCert", config.optString("sslRootCert"));
             result.put("keepaliveIntervalSecs", config.optInt("keepaliveIntervalSecs", 30));
             result.put("proxyEnabled", config.optBoolean("proxyEnabled", false));
             result.put("proxyHost", config.optString("proxyHost"));
@@ -278,7 +279,8 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
 
     public void saveConnection(DatabaseCall call) {
         run(call, () -> {
-            JSONObject draft = DirectJson.requiredObject(call, "connection");
+            JSONObject draft = DirectConnectionValidator.normalizeTransport(
+                    DirectJson.requiredObject(call, "connection"));
             DirectConnectionValidator.validateDraft(effectiveConnection(draft));
             return DirectConnectionValidator.summary(store().save(draft));
         });
@@ -295,32 +297,15 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
 
     public void testConnection(DatabaseCall call) {
         run(call, () -> {
-            JSONObject draft = DirectJson.requiredObject(call, "connection");
-            JSONObject effective = effectiveConnection(draft);
-            DirectConnectionValidator.validateDraft(effective);
-            String type = effective.optString("dbType");
-            if (type.equals("redis")) {
-                DirectRedisConnection.test(effective);
-                return new BridgeObject().put("message", "Conexión directa a Redis establecida");
-            }
-            if (type.equals("mongodb")) {
-                DirectMongoConnection.test(effective);
-                return new BridgeObject().put("message", "Conexión directa a MongoDB establecida");
-            }
-            if (type.equals("etcd")) {
-                DirectEtcdConnection.test(effective);
-                return new BridgeObject().put("message", "Conexión directa a etcd establecida");
-            }
-            try (Connection connection = DirectJdbcConnectionFactory.open(effective, DirectJson.optionalDatabase(effective))) {
-                if (!DirectJdbcConnectionFactory.isValid(
-                        connection,
-                        type,
-                        effective.optInt("connectTimeoutSecs", 10))) {
-                    throw new SQLException("La base no superó la comprobación de conexión");
-                }
-                return new BridgeObject().put("message", "Conexión directa a la base establecida");
-            }
+            JSONObject draft = DirectConnectionValidator.normalizeTransport(
+                    DirectJson.requiredObject(call, "connection"));
+            // Diagnóstico por fases; los errores se devuelven como pasos, no como excepción.
+            return DirectConnectionProbe.test(effectiveConnection(draft), isDebuggable());
         });
+    }
+
+    private boolean isDebuggable() {
+        return (getContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
 
     public void metadata(DatabaseCall call) {
