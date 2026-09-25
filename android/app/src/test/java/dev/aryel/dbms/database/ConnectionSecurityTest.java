@@ -51,4 +51,17 @@ public class ConnectionSecurityTest {
         assertTrue(message.contains("verificación TLS"));
         assertFalse(message.contains("detalle sensible"));
     }
+    @Test
+    public void postgresEncryptionModesAreAcceptedByTheActualDriver() throws Exception {
+        java.util.Properties properties = new java.util.Properties();
+        DirectJdbcConnectionFactory.applySecurityProperties(properties, "postgres", true, "required");
+        org.postgresql.jdbc.SslMode encrypted = org.postgresql.jdbc.SslMode.of(properties);
+        assertTrue(encrypted.requireEncryption());
+        assertFalse(encrypted.verifyCertificate());
+        DirectJdbcConnectionFactory.applySecurityProperties(properties, "postgres", true, "verify-full");
+        org.postgresql.jdbc.SslMode verified = org.postgresql.jdbc.SslMode.of(properties);
+        assertTrue(verified.requireEncryption());
+        assertTrue(verified.verifyCertificate());
+        assertTrue(verified.verifyPeerName());
+    }
 }

@@ -81,7 +81,14 @@ final class DirectJdbcConnectionFactory {
             return;
         }
         if (ssl) {
-            if (type.equals("postgres")) properties.setProperty("sslmode", sslMode);
+            if (type.equals("postgres")) {
+                // El contrato compartido usa «required»; pgJDBC requiere «require».
+                properties.setProperty("sslmode", sslMode.equals("required") ? "require" : sslMode);
+                if (sslMode.equals("verify-full") || sslMode.equals("verify-ca")) {
+                    // Usar la confianza TLS del sistema Android; no buscar ~/.postgresql/root.crt.
+                    properties.setProperty("sslfactory", "org.postgresql.ssl.DefaultJavaSSLFactory");
+                }
+            }
             if (type.equals("mysql")) {
                 properties.setProperty(
                         "sslMode",
