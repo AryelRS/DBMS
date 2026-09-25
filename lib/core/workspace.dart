@@ -10,6 +10,10 @@ class Workspace extends ChangeNotifier {
   List<Json> snippets = [];
   Set<String> favorites = {};
   String? selectedId;
+
+  /// SQL enviado desde el explorador a la consola. La consola lo consume con
+  /// [takeQueryDraft]; nunca contiene credenciales.
+  Json? queryDraft;
   bool loading = true;
   String? error;
   Json? get selected {
@@ -45,6 +49,30 @@ class Workspace extends ChangeNotifier {
   void select(String? id) {
     selectedId = id;
     notifyListeners();
+  }
+
+  /// Abre [sql] en la consola para `connectionId`, `database` y `schema`.
+  void openInConsole({
+    required String connectionId,
+    required String sql,
+    String database = '',
+    String schema = '',
+  }) {
+    selectedId = connectionId;
+    queryDraft = {
+      'connectionId': connectionId,
+      'database': database,
+      'schema': schema,
+      'sql': sql,
+      'nonce': DateTime.now().microsecondsSinceEpoch,
+    };
+    notifyListeners();
+  }
+
+  Json? takeQueryDraft() {
+    final draft = queryDraft;
+    queryDraft = null;
+    return draft;
   }
 
   Future<void> persist() => gateway

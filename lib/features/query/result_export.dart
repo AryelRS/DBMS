@@ -49,4 +49,43 @@ class ResultExporter {
         }) ??
         'Operación cancelada.';
   }
+
+  /// Abre un archivo `.sql` con el selector nativo. `null` si se cancela.
+  Future<Json?> openScript() async {
+    try {
+      final response = await _channel.invokeMethod<dynamic>('openText');
+      return response == null
+          ? null
+          : Map<String, dynamic>.from(response as Map);
+    } on MissingPluginException {
+      throw const FormatException(
+        'Abrir archivos requiere la aplicación Android y sus controladores nativos.',
+      );
+    } on PlatformException catch (error) {
+      throw FormatException(error.message ?? 'No se pudo abrir el archivo.');
+    }
+  }
+
+  /// Guarda o comparte [content] como `.sql` mediante el canal de archivos.
+  Future<String> saveOrShareScript(String content, {required bool share}) =>
+      _scriptFile(content, share: share);
+
+  Future<String> _scriptFile(String content, {required bool share}) async {
+    try {
+      return await _channel.invokeMethod<String>(share ? 'share' : 'save', {
+            'content': content,
+            'fileName': 'script.sql',
+            'mimeType': 'application/sql',
+          }) ??
+          'Operación cancelada.';
+    } on MissingPluginException {
+      throw const FormatException(
+        'Guardar y compartir requieren la aplicación Android y sus controladores nativos.',
+      );
+    } on PlatformException catch (error) {
+      throw FormatException(
+        error.message ?? 'No se pudo completar la operación.',
+      );
+    }
+  }
 }

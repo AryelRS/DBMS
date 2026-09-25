@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../core/database_gateway.dart';
 import '../../core/workspace.dart';
 import '../../core/widgets.dart';
 import 'sql_parameters.dart';
 import 'result_export.dart';
+import 'sql_script.dart';
+import 'script_results.dart';
 
 class QueryPage extends StatefulWidget {
   const QueryPage({super.key, required this.workspace});
@@ -14,14 +17,20 @@ class QueryPage extends StatefulWidget {
 
 class _QueryPageState extends State<QueryPage> {
   final sql = TextEditingController();
+  final sqlFocus = FocusNode();
+  final sqlFieldKey = GlobalKey();
   final database = TextEditingController();
   final schema = TextEditingController();
   final parameters = TextEditingController();
   bool running = false;
   bool writeMode = false;
+  bool stopOnError = true;
+  bool transactionMode = false;
   String? executionId;
   String? error;
   Json? result;
+  Json? scriptResult;
+  List<SqlStatement>? scriptStatements;
   String? lastConnection;
   int offset = 0;
   Json? executedRequest;
@@ -29,10 +38,33 @@ class _QueryPageState extends State<QueryPage> {
   @override
   void dispose() {
     sql.dispose();
+    sqlFocus.dispose();
     database.dispose();
     schema.dispose();
     parameters.dispose();
     super.dispose();
+  }
+
+  /// SQL a ejecutar con «Ejecutar»: la selección del editor si la hay; si
+  /// no, la sentencia bajo el cursor cuando hay varias; con una sola, esa.
+  String? _selectedOrCurrentSql(String dbType) {
+    final text = sql.text;
+    if (text.trim().isEmpty) return null;
+    final selection = sql.selection;
+    if (selection.isValid && !selection.isCollapsed) {
+      final selected = selection.textInside(text).trim();
+      if (selected.isNotEmpty) return selected;
+    }
+    List<SqlStatement> statements;
+    try {
+      statements = splitSqlScript(text, dbType: dbType);
+    } on FormatException {
+      return text.trim();
+    }
+    if (statements.isEmpty) return null;
+    if (statements.length == 1) return statements.single.sql;
+    final cursor = selection.isValid ? selection.baseOffset : text.length;
+    return (statementAt(statements, cursor) ?? statements.first).sql;
   }
 
   Future<void> execute({bool next = false, bool explain = false}) async {
@@ -45,9 +77,12 @@ class _QueryPageState extends State<QueryPage> {
         ? false
         : writeMode && connection['readOnly'] != true;
     PreparedSql? prepared;
+    String? resolvedSql;
     if (!next) {
+      resolvedSql = _selectedOrCurrentSql(connection['dbType'] as String);
+      if (resolvedSql == null || resolvedSql.isEmpty) return;
       try {
-        prepared = prepareSql(sql.text.trim(), parameters.text);
+        prepared = prepareSql(resolvedSql, parameters.text);
       } on FormatException catch (failure) {
         showMessage(context, failure.message);
         return;
@@ -61,7 +96,7 @@ class _QueryPageState extends State<QueryPage> {
             'schema': schema.text.trim(),
             'sql': explain ? 'EXPLAIN ${prepared!.sql}' : prepared!.sql,
             if (prepared.values.isNotEmpty) 'parameters': prepared.values,
-            'sourceSql': sql.text.trim(),
+            'sourceSql': resolvedSql,
             'parametersJson': parameters.text,
             'explain': explain,
             'readOnly': !write,
@@ -97,7 +132,11 @@ class _QueryPageState extends State<QueryPage> {
     setState(() {
       running = true;
       error = null;
-      if (!next) result = null;
+      if (!next) {
+        result = null;
+        scriptResult = null;
+        scriptStatements = null;
+      }
     });
     bool success = false;
     String? failure;
@@ -149,6 +188,245 @@ class _QueryPageState extends State<QueryPage> {
       if (mounted && generation == requestGeneration) {
         setState(() => running = false);
       }
+    }
+  }
+
+  Future<void> runScript() async {
+    final connection = widget.workspace.selected;
+    if (connection == null || running) return;
+    if (sql.text.trim().isEmpty) {
+      showMessage(context, 'Escribe un script para ejecutarlo.');
+      return;
+    }
+    if (parameters.text.trim().isNotEmpty) {
+      showMessage(
+        context,
+        'Los parámetros JSON solo se aplican a una sentencia; bórralos para ejecutar el script completo.',
+      );
+      return;
+    }
+    List<SqlStatement> statements;
+    try {
+      statements = splitSqlScript(
+        sql.text,
+        dbType: connection['dbType'] as String,
+      );
+    } on FormatException catch (failure) {
+      showMessage(context, failure.message);
+      return;
+    }
+    if (statements.isEmpty) {
+      showMessage(context, 'No hay sentencias para ejecutar en el script.');
+      return;
+    }
+    if (statements.length > 500) {
+      showMessage(
+        context,
+        'El script supera el límite de 500 sentencias (${statements.length}).',
+      );
+      return;
+    }
+    final totalBytes = statements.fold<int>(
+      0,
+      (sum, statement) => sum + utf8.encode(statement.sql).length,
+    );
+    if (totalBytes > 2 * 1024 * 1024) {
+      showMessage(context, 'El script supera el límite de 2 MiB.');
+      return;
+    }
+    final write = writeMode && connection['readOnly'] != true;
+    final wantsTransaction = write && transactionMode;
+    final connectionVersion = generation;
+    if (write &&
+        !await confirmAction(
+          context,
+          title: 'Permitir escritura de script',
+          message:
+              'El script podrá modificar datos en ${statements.length} '
+              'sentencia${statements.length == 1 ? '' : 's'}. Revisa el SQL antes de continuar.',
+          connectionName: connection['isProduction'] == true
+              ? connection['name'] as String
+              : null,
+        )) {
+      return;
+    }
+    if (!mounted ||
+        generation != connectionVersion ||
+        widget.workspace.selectedId != connection['id']) {
+      return;
+    }
+    final requestGeneration = ++generation;
+    executionId = DateTime.now().microsecondsSinceEpoch.toString();
+    final request = <String, dynamic>{
+      'connectionId': connection['id'],
+      'database': database.text.trim(),
+      'schema': schema.text.trim(),
+      'statements': [for (final statement in statements) statement.sql],
+      'executionId': executionId,
+      'readOnly': !write,
+      'confirmedWrite': write,
+      'productionConfirmation': write && connection['isProduction'] == true
+          ? connection['name']
+          : '',
+      'stopOnError': stopOnError,
+      'transaction': wantsTransaction,
+      'pageSize': 100,
+    };
+    setState(() {
+      running = true;
+      error = null;
+      result = null;
+      scriptResult = null;
+      scriptStatements = statements;
+    });
+    bool success = false;
+    String? failure;
+    final watch = Stopwatch()..start();
+    try {
+      final data = jsonMap(
+        await widget.workspace.gateway.call('script', request),
+      );
+      success =
+          data['cancelled'] != true &&
+          ((data['failedIndex'] as num?)?.toInt() ?? -1) < 0;
+      if (mounted &&
+          generation == requestGeneration &&
+          widget.workspace.selectedId == request['connectionId']) {
+        setState(() => scriptResult = data);
+      }
+    } catch (exception) {
+      failure = exception.toString();
+      if (mounted &&
+          generation == requestGeneration &&
+          widget.workspace.selectedId == request['connectionId']) {
+        setState(() => error = failure);
+      }
+    } finally {
+      try {
+        await widget.workspace.record({
+          'connectionId': request['connectionId'],
+          'connectionName': connection['name'],
+          'database': request['database'],
+          'schema': request['schema'],
+          'sql': sql.text,
+          'parametersJson': '',
+          'script': true,
+          'success': success,
+          'error': failure,
+          'executionTimeMs': watch.elapsedMilliseconds,
+        });
+      } catch (_) {
+        if (mounted) {
+          showMessage(
+            context,
+            'El script terminó, pero no se pudo guardar el historial cifrado.',
+          );
+        }
+      }
+      if (mounted && generation == requestGeneration) {
+        setState(() => running = false);
+      }
+    }
+  }
+
+  /// Sitúa el cursor del editor sobre `statement`, por ejemplo al tocar el
+  /// error de una tarjeta de resultado de script.
+  void _locateStatement(SqlStatement statement) {
+    final length = sql.text.length;
+    final start = statement.start.clamp(0, length).toInt();
+    final end = statement.end.clamp(0, length).toInt();
+    sql.selection = TextSelection(baseOffset: start, extentOffset: end);
+    sqlFocus.requestFocus();
+    final fieldContext = sqlFieldKey.currentContext;
+    if (fieldContext != null) {
+      Scrollable.ensureVisible(
+        fieldContext,
+        duration: const Duration(milliseconds: 200),
+      );
+    }
+  }
+
+  void formatCurrentSql() {
+    if (sql.text.trim().isEmpty) return;
+    try {
+      final formatted = formatSql(
+        sql.text,
+        dbType: '${widget.workspace.selected?['dbType'] ?? 'postgres'}',
+      );
+      setState(() => sql.text = formatted);
+    } on FormatException catch (failure) {
+      showMessage(context, 'No se pudo formatear: ${failure.message}');
+    }
+  }
+
+  Future<void> openScriptFile() async {
+    try {
+      final opened = await const ResultExporter().openScript();
+      if (opened == null || !mounted) return;
+      setState(() {
+        sql.text = '${opened['text'] ?? ''}';
+        result = null;
+        scriptResult = null;
+        scriptStatements = null;
+        error = null;
+      });
+      showMessage(
+        context,
+        'Archivo «${opened['name'] ?? 'script.sql'}» cargado.',
+      );
+    } on FormatException catch (failure) {
+      if (mounted) showMessage(context, failure.message);
+    } catch (_) {
+      if (mounted) showMessage(context, 'No se pudo abrir el archivo.');
+    }
+  }
+
+  Future<void> saveScriptFile({required bool share}) async {
+    if (sql.text.trim().isEmpty) {
+      showMessage(context, 'Escribe una consulta o script para guardarlo.');
+      return;
+    }
+    try {
+      final message = await const ResultExporter().saveOrShareScript(
+        sql.text,
+        share: share,
+      );
+      if (mounted) showMessage(context, message);
+    } on FormatException catch (failure) {
+      if (mounted) showMessage(context, failure.message);
+    } catch (_) {
+      if (mounted) {
+        showMessage(
+          context,
+          'No se pudo completar la operación con el archivo.',
+        );
+      }
+    }
+  }
+
+  Future<void> _handleMenuAction(String value) async {
+    switch (value) {
+      case 'format':
+        formatCurrentSql();
+        break;
+      case 'open':
+        await openScriptFile();
+        break;
+      case 'save':
+        await saveScriptFile(share: false);
+        break;
+      case 'share':
+        await saveScriptFile(share: true);
+        break;
+      case 'snippet':
+        await saveSnippet();
+        break;
+      case 'history':
+        await library(true);
+        break;
+      case 'library':
+        await library(false);
+        break;
     }
   }
 
@@ -280,6 +558,7 @@ class _QueryPageState extends State<QueryPage> {
                             subtitle: Text(
                               history
                                   ? '${entry['connectionName']} · ${entry['executedAt']}'
+                                        '${entry['script'] == true ? ' · script' : ''}'
                                   : '${entry['sql']}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -313,6 +592,8 @@ class _QueryPageState extends State<QueryPage> {
         database.text = '${chosen['database'] ?? ''}';
         schema.text = '${chosen['schema'] ?? ''}';
         result = null;
+        scriptResult = null;
+        scriptStatements = null;
         writeMode = false;
       });
     }
@@ -332,7 +613,24 @@ class _QueryPageState extends State<QueryPage> {
       database.text = '${connection?['database'] ?? ''}';
       schema.clear();
       result = null;
+      scriptResult = null;
+      scriptStatements = null;
       writeMode = false;
+      transactionMode = false;
+    }
+    // Un borrador del explorador (Workspace.openInConsole) prevalece sobre el
+    // reinicio anterior: llega con su propia base y esquema.
+    final draft = workspace.takeQueryDraft();
+    if (draft != null) {
+      sql.text = '${draft['sql'] ?? ''}';
+      database.text = '${draft['database'] ?? ''}';
+      schema.text = '${draft['schema'] ?? ''}';
+      result = null;
+      scriptResult = null;
+      scriptStatements = null;
+      error = null;
+      writeMode = false;
+      transactionMode = false;
     }
     if (connection == null) {
       return const EmptyState(
@@ -350,6 +648,7 @@ class _QueryPageState extends State<QueryPage> {
             'Usa Explorar para consultar claves y documentos. La consola SQL está disponible para PostgreSQL, MySQL y SQL Server.',
       );
     }
+    final canWrite = connection['readOnly'] != true;
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -398,7 +697,9 @@ class _QueryPageState extends State<QueryPage> {
         ),
         const SizedBox(height: 16),
         TextField(
+          key: sqlFieldKey,
           controller: sql,
+          focusNode: sqlFocus,
           minLines: 6,
           maxLines: 15,
           enabled: !running,
@@ -413,7 +714,8 @@ class _QueryPageState extends State<QueryPage> {
         ExpansionTile(
           title: const Text('Parámetros JSON'),
           subtitle: const Text(
-            'Usa :nombre, \${nombre} o {{nombre}} en el SQL.',
+            'Usa :nombre, \${nombre} o {{nombre}} en el SQL. Solo se aplican '
+            'a «Ejecutar»; un script los ignora.',
           ),
           tilePadding: EdgeInsets.zero,
           children: [
@@ -432,7 +734,7 @@ class _QueryPageState extends State<QueryPage> {
             const SizedBox(height: 12),
           ],
         ),
-        if (connection['readOnly'] != true)
+        if (canWrite)
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Permitir escritura'),
@@ -440,13 +742,46 @@ class _QueryPageState extends State<QueryPage> {
             value: writeMode,
             onChanged: running
                 ? null
-                : (value) => setState(() => writeMode = value),
+                : (value) => setState(() {
+                    writeMode = value;
+                    if (!value) transactionMode = false;
+                  }),
           )
         else
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 12),
             child: Text('🔒 Conexión protegida: solo lectura'),
           ),
+        ExpansionTile(
+          title: const Text('Opciones de script'),
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: EdgeInsets.zero,
+          children: [
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('Detener en el primer error'),
+              value: stopOnError,
+              onChanged: running
+                  ? null
+                  : (value) => setState(() => stopOnError = value ?? true),
+            ),
+            if (writeMode && canWrite)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Ejecutar en una transacción'),
+                subtitle: const Text(
+                  'MySQL/MariaDB confirma implícitamente las sentencias DDL: '
+                  'esos cambios no se revierten aunque la transacción falle.',
+                ),
+                value: transactionMode,
+                onChanged: running
+                    ? null
+                    : (value) => setState(() => transactionMode = value),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -455,6 +790,11 @@ class _QueryPageState extends State<QueryPage> {
               onPressed: running ? null : execute,
               icon: const Icon(Icons.play_arrow),
               label: const Text('Ejecutar'),
+            ),
+            OutlinedButton.icon(
+              onPressed: running ? null : runScript,
+              icon: const Icon(Icons.playlist_play),
+              label: const Text('Ejecutar script'),
             ),
             if (['postgres', 'mysql'].contains(connection['dbType']))
               OutlinedButton.icon(
@@ -468,20 +808,33 @@ class _QueryPageState extends State<QueryPage> {
                 icon: const Icon(Icons.stop),
                 label: const Text('Cancelar'),
               ),
-            OutlinedButton.icon(
-              onPressed: running ? null : saveSnippet,
-              icon: const Icon(Icons.bookmark_add_outlined),
-              label: const Text('Guardar SQL'),
-            ),
-            TextButton.icon(
-              onPressed: running ? null : () => library(true),
-              icon: const Icon(Icons.history),
-              label: const Text('Historial'),
-            ),
-            TextButton.icon(
-              onPressed: running ? null : () => library(false),
-              icon: const Icon(Icons.folder_open),
-              label: const Text('Biblioteca'),
+            PopupMenuButton<String>(
+              tooltip: 'Más acciones',
+              enabled: !running,
+              onSelected: (value) => _handleMenuAction(value),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'format', child: Text('Formatear')),
+                PopupMenuItem(value: 'open', child: Text('Abrir .sql')),
+                PopupMenuItem(value: 'save', child: Text('Guardar .sql')),
+                PopupMenuItem(value: 'share', child: Text('Compartir .sql')),
+                PopupMenuItem(
+                  value: 'snippet',
+                  child: Text('Guardar en biblioteca'),
+                ),
+                PopupMenuItem(value: 'history', child: Text('Historial')),
+                PopupMenuItem(value: 'library', child: Text('Biblioteca')),
+              ],
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.more_horiz),
+                    SizedBox(width: 8),
+                    Text('Más'),
+                  ],
+                ),
+              ),
             ),
           ],
         ),
@@ -555,6 +908,12 @@ class _QueryPageState extends State<QueryPage> {
               ),
             ),
         ],
+        if (scriptResult != null)
+          ScriptResults(
+            result: scriptResult!,
+            statements: scriptStatements ?? const [],
+            onLocateError: _locateStatement,
+          ),
       ],
     );
   }

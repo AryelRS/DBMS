@@ -23,11 +23,20 @@ class _DbmsAppState extends State<DbmsApp> {
   @override
   void initState() {
     super.initState();
+    workspace.addListener(_showQueryDraft);
     workspace.load();
+  }
+
+  /// Un borrador del explorador lleva a la consola SQL.
+  void _showQueryDraft() {
+    if (workspace.queryDraft != null && destination != 2) {
+      setState(() => destination = 2);
+    }
   }
 
   @override
   void dispose() {
+    workspace.removeListener(_showQueryDraft);
     workspace.dispose();
     super.dispose();
   }
