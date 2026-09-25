@@ -53,6 +53,8 @@ Los saltos SSH se autentican con contraseña cifrada o con clave. Las claves se 
 
 `testConnection` ejecuta `DirectConnectionProbe`: resuelve DNS del primer salto, abre una única conexión del controlador y la observa con `DirectTraceSocketFactory` (propiedad `socketFactory` de ambos controladores). No abre sondas adicionales: en MySQL, una conexión interrumpida antes del saludo cuenta para `max_connect_errors`. Devuelve `{ok, message, phase, steps[]}` con fases `config`, `dns`, `ssh`/`proxy`, `tcp`, `tls`, `auth`, `database`, `server`, `protocol`, `driver` o `android`. Tras conectar consulta `pg_stat_ssl` o `Ssl_version/Ssl_cipher` para informar el cifrado real. Registra en logcat con la etiqueta `DBMS-Conexion` sin usuario, contraseña ni cadenas; las trazas completas con mensajes redactados solo se escriben en compilaciones depurables.
 
+`testSshTunnel` ejecuta `DirectSshTunnelProbe` con un borrador de salto (`profile`, secretos vacíos completados con los guardados por `DirectSshProfileStore.tunnelConfig`) o de conexión (`connection`). Reutiliza `DirectTransport.connectSsh` y devuelve el mismo formato de pasos con fases `config`, `dns`, `ssh`/`proxy` y `forward`. Con destino abre un canal `direct-tcpip` y lo cierra sin datos; el motivo de rechazo SSH distingue reenvío prohibido de destino inalcanzable. Como abre una conexión TCP sin saludo, las repeticiones cuentan para `max_connect_errors` de MySQL (100 por defecto).
+
 ## Presentación adaptable
 
 Decidir navegación y composición por el espacio disponible, sin depender del modelo del dispositivo. En pantallas amplias se pueden mostrar listas y detalles simultáneamente. Contener el desplazamiento tabular en resultados y mantener acciones esenciales accesibles con teclado abierto.

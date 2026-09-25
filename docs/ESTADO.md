@@ -126,6 +126,24 @@ Las pruebas Flutter cubren catálogo y teclado a 390×844, navegación lateral y
 - Las credenciales Pushwoosh/HMS no están configuradas; es un estado previsto. La app conserva gestión de bases de datos y muestra las notificaciones pendientes.
 - Corregida la traducción PostgreSQL de `sslMode: required` a `sslmode=require` y seleccionada la fábrica SSL de la plataforma para modos con validación. La prueba con `SslMode` del controlador real y las 32 pruebas nativas aprobaron; APK final regenerado con el cierre de interfaz.
 
+### Prueba solo del túnel SSH
+
+Botón «Probar túnel» en el formulario del salto (valores sin guardar) y «Probar túnel SSH» en la sección SSH del formulario de conexión. El método del puente `testSshTunnel` (`DirectSshTunnelProbe`) resuelve el primer salto, autentica con huella fijada y, desde la conexión, abre un canal `direct-tcpip` hacia servidor y puerto de la base y lo cierra sin enviarle nada. La contraseña y la URI de la base no se transmiten. No sustituye a «Probar conexión»: TLS y autenticación de la base quedan fuera.
+
+Prueba real en el teléfono (`secretos_pruebas.py ejecutar -d 1ea64fa8 --solo "SSH kore" -- --plain-name "prueba solo del túnel SSH"`), salto OpenSSH 8.9p1:
+
+| Caso | Resultado real |
+| --- | --- |
+| Salto con huella, sin destino | `dns`/`ssh` OK; `forward` omitido |
+| Reenvío hacia la base del salto | `forward` OK (canal abierto) |
+| Puerto 1 en el salto | `forward` ERROR «no pudo conectar con el destino» |
+| Sin huella fijada | OK con advertencia y huella mostrada |
+| Huella distinta | ERROR `ssh` («HostKey has been changed») |
+| Contraseña de base errónea | Túnel OK: la base no interviene |
+| Botón «Probar túnel» en el formulario real | Diálogo «Túnel SSH establecido» en los tres saltos válidos |
+
+Ninguna de las 10 credenciales de los destinos aparece en la salida de la prueba ni en 59.643 líneas de logcat. Comprobaciones: `flutter analyze` sin avisos, 71 pruebas Flutter (2 nuevas: borrador sin guardar a 360 px, sin contraseña de base), 51 JUnit (3 nuevas: configuración previa a la red, servidor que no es SSH y puerto cerrado), formato Dart y APK de depuración compilado por el script.
+
 ## Pendientes priorizados
 
 0. Seguridad (ver `SEGURIDAD.md`): excluir componentes Huawei/Pushwoosh exportados cuando no estén configurados (S4, S5); confirmar la huella SSH en el primer uso (S6); opción `FLAG_SECURE` (S10); AAD en la bóveda con migración (S11).
