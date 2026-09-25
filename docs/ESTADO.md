@@ -54,9 +54,28 @@ Mediante el formulario real se probó, guardó y consultó PostgreSQL con `prefe
 
 Comprobaciones del estado commiteado: `scripts/verificar.sh` aprobó dependencias, formato, `flutter analyze`, 19 pruebas Flutter, APK de depuración y 42 JUnit (10 nuevas de conexión). Su último paso se detuvo porque `rg` no está en el `PATH` del shell no interactivo de esta sesión; la misma auditoría con `grep` sobre `debugRuntimeClasspath` y `releaseRuntimeClasspath` no encontró Firebase ni GMS, e `integration_test` no entra en release. El APK fusiona `META-INF/services/org.mariadb.jdbc.plugin.TlsSocketPlugin` con el plugin propio y el del controlador. La prueba de integración se repitió desde ese estado en el teléfono: 49 intentos, 24 consultas y el recorrido del formulario, sin discrepancias. El formulario commiteado pasa de `ListView` a `Column`: con la lista perezosa, los campos obligatorios fuera de pantalla no se validaban y se podía enviar un borrador vacío.
 
+### Segunda ronda en dispositivo
+
+El destino MySQL se sustituyó por la base `pubs` de `relational.fel.cvut.cz:3306`; `db.relational-data.org` deja de usarse. Se añadió un salto SSH de pruebas del usuario (OpenSSH 8.9, clave ED25519): la huella que vio el teléfono coincide con `ssh-keyscan` desde el PC y quedó fijada. Tras el salto hay PostgreSQL 16.4 en un puerto local del servidor, sin TLS. Sus datos de acceso solo existen en el almacén cifrado.
+
+| Destino (desde el teléfono) | Resultado real |
+| --- | --- |
+| MariaDB 10.6.27 `relational.fel.cvut.cz:3306/pubs` | `disable` OK; modos con TLS: servidor sin TLS; formulario y consultas `VERSION()`, `DATABASE()`, `CURRENT_USER()`, `SHOW TABLES`, 10 filas de `authors` |
+| PostgreSQL 16.4 por el salto SSH | `disable`/`prefer` OK con huella verificada; modos con TLS: servidor sin TLS; huella distinta: fase `ssh`; contraseña de base errónea: fase `auth`; por el formulario («Túnel SSH» y salto guardado): prueba, guardado y consultas (`version()`, base, usuario, 77 tablas, esquemas) |
+| PostgreSQL demo y MySQL Rfam | Sin cambios respecto a la primera ronda |
+
+Ejecución final: 19 intentos, 14 consultas y 3 recorridos del formulario, sin discrepancias; ninguna contraseña en 12.613 líneas de logcat (todas las etiquetas), en la salida de las pruebas ni en `build/`/`.dart_tool`. La app quedó reinstalada y sin el archivo de destinos.
+
 ### Pruebas en dispositivo
 
-`integration_test/conexion_real_test.dart` recibe destinos y credenciales en la cadena JSON `DBMS_PRUEBA` desde un archivo externo al repositorio: `flutter test integration_test/conexion_real_test.dart -d <id> --dart-define-from-file=/ruta/externa/destinos.json`. Formato: `{"destinos":[{"nombre","motor","host","puerto","base","usuario","contrasena","modos":[…],"esperado":{"modo":"ok|dns|tcp|tls|auth|database"},"ca":"PEM","ui":"etiqueta del modo","consultas":[…]}],"tuneles":[{…,"metodo":"ssh|proxy","modo","ssh":{"host","puerto","usuario","contrasena","huella"},"proxyHost","proxyPort","proxyUsuario","proxyContrasena","esperado"}]}`. Sin archivo, las pruebas se omiten. Filtrar registros: `adb logcat -s DBMS-Conexion`.
+Los destinos y credenciales de prueba nunca se guardan en el repositorio. `scripts/secretos_pruebas.py` los cifra con AES-256-GCM en `~/.config/dbms-pruebas/destinos.enc` (0600, directorio 0700) usando una clave aleatoria de 256 bits única del equipo, guardada en el llavero de la sesión (Secret Service/GNOME Keyring). Solo sin llavero usa `~/.local/share/dbms-pruebas/clave` (0600) y lo avisa.
+
+- `scripts/secretos_pruebas.py guardar < destinos.json`: cifra y reemplaza; después borrar el JSON en claro (`shred -u`).
+- `scripts/secretos_pruebas.py editar`: descifra en un tmpfs privado (`$XDG_RUNTIME_DIR`), abre `$EDITOR`, vuelve a cifrar y sobrescribe el temporal.
+- `scripts/secretos_pruebas.py nombres`: lista destinos sin secretos.
+- `scripts/secretos_pruebas.py ejecutar -d <id> [--solo TEXTO] [-- args]`: descifra en memoria, entrega el JSON con `adb exec-in` + `run-as` al almacenamiento privado de la app depurable y ejecuta `integration_test/conexion_real_test.dart`, que lo borra al leerlo. No usa `--dart-define`: las credenciales no se compilan en el APK ni quedan en `build/`. `flutter test` desinstala la app al terminar; el script vuelve a instalar la versión normal (`--sin-reinstalar` lo evita).
+
+Formato: `{"destinos":[{"nombre","motor","host","puerto","base","usuario","contrasena","modos":[…],"esperado":{"modo":"ok|dns|tcp|tls|auth|database"},"ca":"PEM","ui":"etiqueta del modo","ssh":{…},"consultas":[…]}],"tuneles":[{…,"metodo":"ssh|proxy","modo","ssh":{"host","puerto","usuario","contrasena","huella"},"proxyHost","proxyPort","proxyUsuario","proxyContrasena","esperado"}]}`. Un destino con `ssh` y `ui` recorre el formulario eligiendo «Túnel SSH» y el salto guardado. Filtrar registros: `adb logcat -s DBMS-Conexion`.
 
 ## Comprobaciones
 
@@ -90,7 +109,6 @@ Las pruebas Flutter cubren catálogo y teclado a 390×844, navegación lateral y
 
 ## Pendientes priorizados
 
-0. Integrar el selector «Método de conexión» con la interfaz SSH/proxy aún sin commit (ver «Trabajo sin commit»). El motor acepta `connectionMode` y está probado en el teléfono; el formulario commiteado solo expone modos TLS, CA, tiempo de espera e informe.
 1. Próxima entrega de interfaz: administrar saltos SSH y claves, importar archivos mediante el selector nativo y seleccionar el salto desde el formulario. Reutilizar los métodos del puente existentes, sin devolver claves a Flutter; añadir pruebas de selección y conservación de credenciales. La integración inicial está terminada; no repetir su creación.
 2. Revisar cada capacidad de `PARIDAD.md` con bases de datos desechables; registrar versión del servidor y dispositivo.
 3. Validar solo lectura, protección de producción, transacciones y cancelación con conexiones reales.
@@ -99,9 +117,9 @@ Las pruebas Flutter cubren catálogo y teclado a 390×844, navegación lateral y
 6. Probar móvil/tableta físicos, teclado, orientación, texto ampliado y retorno.
 7. Preparar firma y distribución cuando el usuario lo solicite; no ejecutar `git push` ni publicar releases sin petición explícita.
 
-## Trabajo sin commit de otra sesión
+## Integración del trabajo de otra sesión
 
-Al comenzar la sesión de conexión directa había cambios sin commit (exportación de resultados, parámetros SQL, páginas relacionales/NoSQL, administración SSH en `ssh_page.dart` y su formulario). Se conservaron. `connection_form.dart` contiene esos cambios más el selector de método de conexión de esta sesión; `test/connection_ssl_test.dart` incluye la prueba del método proxy, que depende de esa interfaz.
+Al comenzar la sesión de conexión directa había cambios sin commit de una sesión anterior. A petición del usuario se integraron en commits separados por función (`ab3dabe`, `cd281be`, `48f0ba1`), cada uno verificado con formato, `flutter analyze` sin avisos, pruebas Flutter y JUnit; las 13 advertencias de estilo (llaves en `if`) se corrigieron con `dart fix`. El selector de método de conexión va aparte (`c4c4cc1`).
 
 ## Cómo retomar
 
@@ -127,6 +145,8 @@ Los commits locales conservan el detalle de cambios. Esta primera etapa deja una
 - `56dbc28`: configuración Java del editor, añadida desde el entorno del usuario.
 - `5d45bef`: modos TLS explícitos, CA propia, verificación de nombres compatible con Android y prueba de conexión por fases.
 - `11e5c2b`: prueba de integración de conexiones reales en dispositivo.
+- `ab3dabe`, `cd281be`, `48f0ba1`: trabajo pendiente de otra sesión (parámetros y exportación; edición, diagnósticos y NoSQL; saltos SSH y proxy).
+- `c4c4cc1`: selector del método de conexión en el formulario.
 
 ## Artefacto comprobado al cierre
 

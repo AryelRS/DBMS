@@ -9,19 +9,19 @@ Esta matriz es el contrato de migración. La capacidad original no demuestra que
 | Fijado, grupos y búsqueda avanzada | Organización avanzada del catálogo | Pendiente |
 | Secretos con Keystore/AES-GCM | Almacén nativo y respuestas sin secretos | Almacén/puente adaptados y pruebas nativas aprobadas; dispositivo pendiente |
 | PostgreSQL, MySQL/MariaDB y SQL Server | Consultas y metadatos JDBC | Consultas de lectura comprobadas en el teléfono con PostgreSQL 16.2/16.15, MariaDB 10.6/11.4 y MySQL 8.0.32; metadatos y SQL Server pendientes de integración real |
-| Edición de filas transaccional con clave primaria | Revisión y confirmación de cambios | Puente disponible; pendiente de interfaz y validación |
+| Edición de filas transaccional con clave primaria | Revisión y confirmación de cambios | Interfaz con vista previa SQL y pruebas Flutter (`cd281be`); validación real pendiente |
 | Diseño visual de tablas, índices y restricciones | Vista previa SQL y ejecución protegida | Pendiente |
-| Diagnósticos y cancelación/terminación de sesiones | Vistas y acciones protegidas | Puente disponible; pendiente de interfaz y validación |
+| Diagnósticos y cancelación/terminación de sesiones | Vistas y acciones protegidas | Interfaz de sesiones y bloqueos con pruebas Flutter (`cd281be`); validación real pendiente |
 | Redis Standalone: claves, tipos y TTL | Exploración y acciones acotadas | UI de listado/detalle implementada; edición y TTL pendientes en UI |
 | MongoDB: bases, colecciones y documentos | Exploración y CRUD | UI de exploración implementada; edición pendiente en UI |
 | etcd v3: prefijos, detalle, put/delete | Exploración y edición acotada | UI de listado/detalle implementada; put/delete pendientes en UI |
-| TLS, SSH y proxy HTTP CONNECT | Transportes y huellas | PostgreSQL: `disable`, `prefer`, `require`, `verify-ca`, `verify-full`; MySQL/MariaDB: los mismos salvo `prefer`; CA PEM opcional. SSH con contraseña y huella, y proxy con autenticación, comprobados en el teléfono contra laboratorio LAN; selector de método pendiente de commit junto a la interfaz SSH |
-| Saltos SSH, biblioteca de claves e importación | Administración sin exponer claves | Puente disponible; pendiente de interfaz y validación |
+| TLS, SSH y proxy HTTP CONNECT | Transportes y huellas | PostgreSQL: `disable`, `prefer`, `require`, `verify-ca`, `verify-full`; MySQL/MariaDB: los mismos salvo `prefer`; CA PEM opcional. SSH con contraseña y huella, y proxy con autenticación, comprobados en el teléfono contra laboratorio LAN y un salto SSH remoto real; selector Directa/Túnel SSH/Proxy HTTP recorrido en el formulario. SSH con clave privada pendiente de prueba real |
+| Saltos SSH, biblioteca de claves e importación | Administración sin exponer claves | Interfaz integrada; salto con contraseña usado desde el formulario en el teléfono; claves privadas e importación pendientes de prueba real |
 | SQL y cancelación | Editor, resultados paginados y confirmación de escritura | Implementado; integración real pendiente |
-| Parámetros SQL y Explain | Herramientas del editor | Pendiente en UI |
+| Parámetros SQL y Explain | Herramientas del editor | Parámetros posicionales en editor y motor con pruebas Flutter y JUnit (`ab3dabe`); validación real pendiente |
 | Formato SQL y autocompletado de metadatos | Herramientas del editor | Pendiente |
 | Historial y SQL guardado | Persistencia y recuperación | UI y almacenamiento nativo cifrado implementados; dispositivo pendiente |
-| Exportación y compartir resultados | Archivos y selector Android | Pendiente |
+| Exportación y compartir resultados | Archivos y selector Android | CSV/JSON de la página visible con FileProvider y pruebas Flutter (`ab3dabe`); prueba en dispositivo pendiente |
 | Actualizaciones GitHub Releases | Evaluar cuando se autorice distribución | Pendiente; sin distribución de releases gestionada |
 | Interfaz española móvil/tableta | Reescritura Flutter | Navegación inferior/lateral implementada; 14 pruebas Flutter aprobadas; dispositivo físico pendiente |
 | Pushwoosh/HMS sin GMS | Capacidad nueva opcional | Integrado; árbol y manifiesto auditados; recepción real pendiente |
