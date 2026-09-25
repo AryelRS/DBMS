@@ -1,10 +1,10 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../core/database_gateway.dart';
 import '../../core/workspace.dart';
 import '../../core/widgets.dart';
 import 'nosql/nosql_actions_page.dart';
 import 'relational/table_data_page.dart';
+import 'relational/table_sql.dart';
 import 'relational/diagnostics_page.dart';
 
 class BrowsePage extends StatefulWidget {
@@ -15,6 +15,7 @@ class BrowsePage extends StatefulWidget {
 }
 
 class _BrowsePageState extends State<BrowsePage> {
+  static const pageSize = 50;
   final filter = TextEditingController();
   String? connectionId;
   String database = '';
@@ -61,12 +62,15 @@ class _BrowsePageState extends State<BrowsePage> {
       error = null;
     });
     final type = connection['dbType'];
+    // El nivel «tablas» pide un resultado de más (centinela) para saber si
+    // hay una página siguiente sin que el puente devuelva ese dato aparte.
+    final tablesLevel = isRelational(connection) && level == 'tables';
     final params = <String, dynamic>{
       'connectionId': connection['id'],
       'database': database,
       'schema': schema,
-      'limit': 50,
-      'offset': next ? offset + 50 : 0,
+      'limit': tablesLevel ? pageSize + 1 : pageSize,
+      'offset': next ? offset + pageSize : 0,
     };
     try {
       dynamic result;
@@ -104,12 +108,15 @@ class _BrowsePageState extends State<BrowsePage> {
       if (!mounted || generation != requestGeneration) return;
       setState(() {
         if (result is List) {
+          var list = List<dynamic>.from(result);
+          final hasMore = tablesLevel && list.length > pageSize;
+          if (hasMore) list = list.take(pageSize).toList();
           final search = filter.text.trim().toLowerCase();
-          entries = result.where((entry) {
+          entries = list.where((entry) {
             final name = entry is Map ? '${entry['name'] ?? ''}' : '$entry';
             return search.isEmpty || name.toLowerCase().contains(search);
           }).toList();
-          more = false;
+          more = hasMore;
           truncated = false;
         } else {
           final data = jsonMap(result);
@@ -120,7 +127,7 @@ class _BrowsePageState extends State<BrowsePage> {
           truncated = type == 'etcd' && data['more'] == true;
           more = type == 'redis' ? cursor != '0' : data['hasMore'] == true;
         }
-        offset = next ? offset + 50 : 0;
+        offset = next ? offset + pageSize : 0;
       });
     } catch (failure) {
       if (mounted && generation == requestGeneration) {
@@ -176,14 +183,19 @@ class _BrowsePageState extends State<BrowsePage> {
         });
         await load();
       } else if (level == 'tables') {
-        setState(() {
-          collection = name;
-          level = 'columns';
-          filter.clear();
-        });
-        await load();
-      } else {
-        await detail(name, entry);
+        final tableType = entry is Map ? '${entry['table_type'] ?? ''}' : '';
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => TablePage(
+              workspace: widget.workspace,
+              connection: Map<String, dynamic>.from(connection),
+              database: database,
+              schema: schema,
+              table: name,
+              isView: isViewType(tableType),
+            ),
+          ),
+        );
       }
     } else if (type == 'mongodb') {
       if (level == 'databases') {
@@ -225,36 +237,10 @@ class _BrowsePageState extends State<BrowsePage> {
     }
   }
 
-  Future<void> detail(String title, dynamic value) => showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: SizedBox(
-        width: 600,
-        child: SingleChildScrollView(
-          child: SelectableText(
-            value is String
-                ? value
-                : const JsonEncoder.withIndent('  ').convert(value),
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cerrar'),
-        ),
-      ],
-    ),
-  );
   void back() {
     setState(() {
       filter.clear();
       switch (level) {
-        case 'columns':
-          level = 'tables';
-          collection = '';
         case 'tables':
           level = widget.workspace.selected?['dbType'] == 'mysql'
               ? 'databases'
@@ -289,7 +275,6 @@ class _BrowsePageState extends State<BrowsePage> {
       'databases': 'Bases de datos',
       'schemas': 'Esquemas',
       'tables': 'Tablas',
-      'columns': 'Columnas',
       'collections': 'Colecciones',
       'documents': 'Documentos',
     }[level]!;
@@ -369,26 +354,6 @@ class _BrowsePageState extends State<BrowsePage> {
                       icon: const Icon(Icons.monitor_heart_outlined),
                       label: const Text('Diagnósticos'),
                     ),
-                  if (isRelational(connection) && level == 'columns')
-                    FilledButton.icon(
-                      onPressed: busy
-                          ? null
-                          : () => Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => TableDataPage(
-                                  workspace: workspace,
-                                  connection: Map<String, dynamic>.from(
-                                    connection,
-                                  ),
-                                  database: database,
-                                  schema: schema,
-                                  table: collection,
-                                ),
-                              ),
-                            ),
-                      icon: const Icon(Icons.table_chart_outlined),
-                      label: const Text('Ver y editar datos'),
-                    ),
                   if (!isRelational(connection) &&
                       connection['readOnly'] != true &&
                       (type != 'mongodb' || level == 'documents'))
@@ -466,8 +431,16 @@ class _BrowsePageState extends State<BrowsePage> {
                     final title = entry is Map
                         ? '${entry['name'] ?? entry['key'] ?? entry}'
                         : '$entry';
-                    final subtitle = entry is Map
-                        ? '${entry['data_type'] ?? entry['table_type'] ?? entry['value'] ?? ''}'
+                    final rawTableType = level == 'tables' && entry is Map
+                        ? '${entry['table_type'] ?? ''}'
+                        : '';
+                    final isView =
+                        rawTableType.isNotEmpty && isViewType(rawTableType);
+                    final subtitle =
+                        level == 'tables' && rawTableType.isNotEmpty
+                        ? tableTypeLabel(rawTableType)
+                        : entry is Map
+                        ? '${entry['data_type'] ?? entry['value'] ?? ''}'
                         : '';
                     return ListTile(
                       contentPadding: const EdgeInsets.symmetric(
@@ -479,6 +452,8 @@ class _BrowsePageState extends State<BrowsePage> {
                             ? Icons.key
                             : level == 'documents'
                             ? Icons.description_outlined
+                            : level == 'tables' && isView
+                            ? Icons.visibility_outlined
                             : Icons.table_chart_outlined,
                       ),
                       title: Text(
@@ -514,11 +489,13 @@ class _BrowsePageState extends State<BrowsePage> {
               child: const Text('Siguiente página'),
             ),
           ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(20, 8, 20, 16),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
           child: Text(
-            'Exploración de solo lectura. La edición visual de datos está pendiente.',
-            style: TextStyle(fontSize: 12),
+            isRelational(connection)
+                ? 'Toca una tabla o vista para ver sus datos; la edición depende de la conexión y de si tiene clave primaria.'
+                : 'Exploración de claves y documentos. Toca un elemento para verlo o editarlo según los permisos de la conexión.',
+            style: const TextStyle(fontSize: 12),
           ),
         ),
       ],

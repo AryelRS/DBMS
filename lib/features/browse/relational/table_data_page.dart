@@ -1,37 +1,292 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../../core/database_gateway.dart';
 import '../../../core/workspace.dart';
 import '../../../core/widgets.dart';
+import '../../../core/cell_value.dart';
+import '../../query/result_export.dart';
 import 'table_sql.dart';
+import 'table_structure_tab.dart';
 
-class TableDataPage extends StatefulWidget {
-  const TableDataPage({
+/// Página de una tabla o vista con pestañas «Datos» y «Estructura». Las
+/// vistas se pueden consultar pero no editar.
+class TablePage extends StatefulWidget {
+  const TablePage({
     super.key,
     required this.workspace,
     required this.connection,
     required this.database,
     required this.schema,
     required this.table,
+    this.isView = false,
   });
   final Workspace workspace;
   final Json connection;
   final String database, schema, table;
+  final bool isView;
   @override
-  State<TableDataPage> createState() => _TableDataPageState();
+  State<TablePage> createState() => _TablePageState();
 }
 
-class _TableDataPageState extends State<TableDataPage> {
-  static const pageSize = 30;
+class _TablePageState extends State<TablePage>
+    with SingleTickerProviderStateMixin {
+  late final tabController = TabController(length: 2, vsync: this);
+  final dataKey = GlobalKey<_DataTabState>();
+  final structureKey = GlobalKey<TableStructureTabState>();
   List<Json> columns = [];
+  bool busy = true;
+  String? error;
+  bool get hasKey => columns.any((column) => column['is_primary_key'] == true);
+  bool get editable =>
+      !widget.isView && widget.connection['readOnly'] != true && hasKey;
+  Json get contextArguments => {
+    'connectionId': widget.connection['id'],
+    'database': widget.database,
+    'schema': widget.schema,
+    'table': widget.table,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    loadColumns();
+  }
+
+  @override
+  void dispose() {
+    tabController.dispose();
+    super.dispose();
+  }
+
+  Future<void> loadColumns() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final metadata = jsonList(
+        await widget.workspace.gateway.call('metadata', {
+          ...contextArguments,
+          'kind': 'columns',
+        }),
+      );
+      if (metadata.isEmpty) {
+        throw const DatabaseException(
+          'La tabla no tiene columnas visibles o ya no existe.',
+        );
+      }
+      if (!mounted) return;
+      setState(() => columns = metadata);
+    } catch (failure) {
+      if (mounted) setState(() => error = failure.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void openConsole() {
+    final type = widget.connection['dbType'] as String;
+    final sql = openTableConsoleSql(type, widget.schema, widget.table);
+    // Vacía la pila para volver a la navegación principal antes de saltar a
+    // la consola, que vive en otra pestaña de la barra inferior/lateral.
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    widget.workspace.openInConsole(
+      connectionId: widget.connection['id'] as String,
+      sql: sql,
+      database: widget.database,
+      schema: widget.schema,
+    );
+  }
+
+  Future<void> copyName() async {
+    await Clipboard.setData(ClipboardData(text: widget.table));
+    if (mounted) showMessage(context, 'Nombre copiado.');
+  }
+
+  Future<void> leave() async {
+    final dataState = dataKey.currentState;
+    if (dataState == null || dataState.busy) return;
+    if (dataState.changes.isNotEmpty) {
+      final accepted = await confirmAction(
+        context,
+        title: 'Descartar cambios pendientes',
+        message:
+            'Los ${dataState.changes.length} cambios todavía no se han enviado a la base.',
+      );
+      if (!mounted || !accepted) return;
+      dataState.setState(dataState.changes.clear);
+      // PopScope debe recibir primero el nuevo estado de la cola.
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    if (mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop:
+        !(dataKey.currentState?.busy ?? false) &&
+        (dataKey.currentState?.changes.isEmpty ?? true),
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) leave();
+    },
+    child: Scaffold(
+      appBar: AppBar(
+        title: Text(widget.isView ? '${widget.table} · Vista' : widget.table),
+        bottom: busy || error != null || columns.isEmpty
+            ? null
+            : TabBar(
+                controller: tabController,
+                tabs: const [
+                  Tab(text: 'Datos'),
+                  Tab(text: 'Estructura'),
+                ],
+              ),
+        actions: [
+          IconButton(
+            tooltip: 'Actualizar',
+            onPressed: busy
+                ? null
+                : () {
+                    if (tabController.index == 0) {
+                      final data = dataKey.currentState;
+                      if (data != null && !data.busy) data.load(data.offset);
+                    } else {
+                      final structure = structureKey.currentState;
+                      if (structure != null && !structure.busy) {
+                        structure.load();
+                      }
+                    }
+                  },
+            icon: const Icon(Icons.refresh),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Más acciones',
+            onSelected: (value) {
+              if (value == 'console') openConsole();
+              if (value == 'copy') copyName();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'console', child: Text('Abrir en consola')),
+              PopupMenuItem(value: 'copy', child: Text('Copiar nombre')),
+            ],
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '${widget.connection['name']} · ${widget.database} / ${widget.schema}',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+          ),
+          if (busy) const LinearProgressIndicator(),
+          Expanded(
+            child: error != null
+                ? EmptyState(
+                    icon: Icons.error_outline,
+                    title: 'No pudimos cargar la tabla',
+                    message: error!,
+                    action: OutlinedButton(
+                      onPressed: loadColumns,
+                      child: const Text('Reintentar'),
+                    ),
+                  )
+                : busy && columns.isEmpty
+                ? const SizedBox()
+                : columns.isEmpty
+                ? EmptyState(
+                    icon: Icons.table_chart_outlined,
+                    title: 'Sin columnas visibles',
+                    message:
+                        'La tabla no tiene columnas visibles o ya no existe.',
+                    action: OutlinedButton(
+                      onPressed: loadColumns,
+                      child: const Text('Reintentar'),
+                    ),
+                  )
+                : TabBarView(
+                    controller: tabController,
+                    children: [
+                      _DataTab(
+                        key: dataKey,
+                        workspace: widget.workspace,
+                        connection: widget.connection,
+                        database: widget.database,
+                        schema: widget.schema,
+                        table: widget.table,
+                        columns: columns,
+                        editable: editable,
+                        isView: widget.isView,
+                      ),
+                      TableStructureTab(
+                        key: structureKey,
+                        workspace: widget.workspace,
+                        connection: widget.connection,
+                        database: widget.database,
+                        schema: widget.schema,
+                        table: widget.table,
+                        columns: columns,
+                      ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _DataTab extends StatefulWidget {
+  const _DataTab({
+    super.key,
+    required this.workspace,
+    required this.connection,
+    required this.database,
+    required this.schema,
+    required this.table,
+    required this.columns,
+    required this.editable,
+    required this.isView,
+  });
+  final Workspace workspace;
+  final Json connection;
+  final String database, schema, table;
+  final List<Json> columns;
+  final bool editable;
+  final bool isView;
+  @override
+  State<_DataTab> createState() => _DataTabState();
+}
+
+class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
+  static const pageSizes = [20, 30, 50, 100];
+  int pageSize = 30;
   List<String> names = [];
   List<List<dynamic>> rows = [];
   final List<Json> changes = [];
+  final List<ColumnFilter> filters = [];
+  String? sortColumn;
+  String sortDirection = 'none';
   int offset = 0;
   bool busy = true, more = false;
   String? error;
-  bool get hasKey => columns.any((column) => column['is_primary_key'] == true);
-  bool get editable => widget.connection['readOnly'] != true && hasKey;
+  @override
+  bool get wantKeepAlive => true;
+  bool get hasKey =>
+      widget.columns.any((column) => column['is_primary_key'] == true);
+  String get explanation => widget.isView
+      ? 'Las vistas se pueden consultar, pero no se editan.'
+      : widget.editable
+      ? 'Los cambios quedan pendientes hasta revisar y confirmar la transacción.'
+      : widget.connection['readOnly'] == true
+      ? 'Conexión de solo lectura: la edición está deshabilitada.'
+      : 'La tabla no tiene clave primaria; la edición está deshabilitada.';
   Json get contextArguments => {
     'connectionId': widget.connection['id'],
     'database': widget.database,
@@ -51,27 +306,22 @@ class _TableDataPageState extends State<TableDataPage> {
       error = null;
     });
     try {
-      final metadata = jsonList(
-        await widget.workspace.gateway.call('metadata', {
-          ...contextArguments,
-          'kind': 'columns',
-        }),
+      final query = buildTableQuery(
+        type: widget.connection['dbType'] as String,
+        schema: widget.schema,
+        table: widget.table,
+        columns: widget.columns,
+        filters: filters,
+        sortColumn: sortColumn,
+        sortDirection: sortDirection,
+        offset: requestedOffset,
+        limit: pageSize + 1,
       );
-      if (metadata.isEmpty) {
-        throw const DatabaseException(
-          'La tabla no tiene columnas visibles o ya no existe.',
-        );
-      }
       final result = jsonMap(
         await widget.workspace.gateway.call('query', {
           ...contextArguments,
-          'sql': tableSelectSql(
-            type: widget.connection['dbType'] as String,
-            schema: widget.schema,
-            table: widget.table,
-            columns: metadata,
-            offset: requestedOffset,
-          ),
+          'sql': query.sql,
+          'parameters': query.parameters,
           'readOnly': true,
           'offset': 0,
           'pageSize': pageSize + 1,
@@ -83,7 +333,6 @@ class _TableDataPageState extends State<TableDataPage> {
           .map((row) => List<dynamic>.from(row as List))
           .toList();
       setState(() {
-        columns = metadata;
         names = List<String>.from(result['columns'] as List);
         rows = loaded.take(pageSize).toList();
         offset = requestedOffset;
@@ -97,50 +346,374 @@ class _TableDataPageState extends State<TableDataPage> {
   }
 
   Json primaryKey(List<dynamic> row) => {
-    for (final column in columns.where(
+    for (final column in widget.columns.where(
       (column) => column['is_primary_key'] == true,
     ))
       column['name'] as String: row[names.indexOf(column['name'] as String)],
   };
-  bool canLocate(List<dynamic> row) => columns
+  bool canLocate(List<dynamic> row) => widget.columns
       .where((column) => column['is_primary_key'] == true)
       .every((column) {
         final index = names.indexOf(column['name'] as String);
         return index >= 0 && index < row.length && row[index] != null;
       });
-  bool staged(List<dynamic> row) =>
-      canLocate(row) &&
-      changes.any(
-        (change) =>
-            change['primaryKey'] != null &&
-            jsonEncode(change['primaryKey']) == jsonEncode(primaryKey(row)),
-      );
+  Json? pendingUpdate(List<dynamic> row) {
+    final pk = jsonEncode(primaryKey(row));
+    for (final change in changes) {
+      if (change['kind'] == 'update' &&
+          jsonEncode(change['primaryKey']) == pk) {
+        return change;
+      }
+    }
+    return null;
+  }
 
-  Future<void> edit({List<dynamic>? row}) async {
-    if (!editable || busy || changes.length >= 100) return;
-    final values = await showDialog<Json>(
-      context: context,
-      builder: (_) => _RowEditor(columns: columns, names: names, row: row),
-    );
-    if (!mounted || values == null) return;
-    setState(
-      () => changes.add({
-        'kind': row == null ? 'insert' : 'update',
-        'values': values,
-        if (row != null) 'primaryKey': primaryKey(row),
-      }),
+  bool pendingDelete(List<dynamic> row) {
+    final pk = jsonEncode(primaryKey(row));
+    return changes.any(
+      (change) =>
+          change['kind'] == 'delete' && jsonEncode(change['primaryKey']) == pk,
     );
   }
 
-  void delete(List<dynamic> row) {
-    if (!editable || busy || changes.length >= 100 || !canLocate(row)) return;
-    setState(
-      () => changes.add({'kind': 'delete', 'primaryKey': primaryKey(row)}),
+  /// Fusiona la edición de un campo con el cambio `update` existente de la
+  /// fila (localizada por su clave primaria original). Si el valor vuelve al
+  /// original, el campo se retira del cambio; si el cambio queda vacío, se
+  /// descarta por completo.
+  void mergeFieldChange({
+    required List<dynamic> row,
+    required String column,
+    required bool isNull,
+    required String text,
+    required dynamic original,
+  }) {
+    final pk = primaryKey(row);
+    final encodedPk = jsonEncode(pk);
+    final newValue = isNull ? null : text;
+    final unchanged = isNull
+        ? original == null
+        : (original != null && '$original' == text);
+    final index = changes.indexWhere(
+      (change) =>
+          change['kind'] == 'update' &&
+          jsonEncode(change['primaryKey']) == encodedPk,
     );
+    if (index == -1) {
+      if (unchanged) return;
+      if (changes.length >= 100) {
+        showMessage(context, 'Se alcanzó el máximo de 100 cambios pendientes.');
+        return;
+      }
+      setState(
+        () => changes.add({
+          'kind': 'update',
+          'primaryKey': pk,
+          'values': {column: newValue},
+        }),
+      );
+      return;
+    }
+    setState(() {
+      final values = Map<String, dynamic>.from(
+        changes[index]['values'] as Json,
+      );
+      if (unchanged) {
+        values.remove(column);
+      } else {
+        values[column] = newValue;
+      }
+      if (values.isEmpty) {
+        changes.removeAt(index);
+      } else {
+        changes[index] = {...changes[index], 'values': values};
+      }
+    });
+  }
+
+  /// Añade o retira un cambio `delete`. Eliminar una fila descarta cualquier
+  /// `update` pendiente sobre ella.
+  void toggleDelete(List<dynamic> row) {
+    if (!widget.editable || busy || !canLocate(row)) return;
+    final pk = primaryKey(row);
+    final encodedPk = jsonEncode(pk);
+    final deleteIndex = changes.indexWhere(
+      (change) =>
+          change['kind'] == 'delete' &&
+          jsonEncode(change['primaryKey']) == encodedPk,
+    );
+    if (deleteIndex != -1) {
+      setState(() => changes.removeAt(deleteIndex));
+      return;
+    }
+    final hadUpdate = changes.any(
+      (change) =>
+          change['kind'] == 'update' &&
+          jsonEncode(change['primaryKey']) == encodedPk,
+    );
+    if (!hadUpdate && changes.length >= 100) {
+      showMessage(context, 'Se alcanzó el máximo de 100 cambios pendientes.');
+      return;
+    }
+    setState(() {
+      changes.removeWhere(
+        (change) =>
+            change['kind'] == 'update' &&
+            jsonEncode(change['primaryKey']) == encodedPk,
+      );
+      changes.add({'kind': 'delete', 'primaryKey': pk});
+    });
+  }
+
+  Future<void> editCell(List<dynamic> row, Json columnMeta) async {
+    final columnName = '${columnMeta['name']}';
+    final index = names.indexOf(columnName);
+    final original = index >= 0 && index < row.length ? row[index] : null;
+    final update = pendingUpdate(row);
+    final hasPending =
+        update != null && (update['values'] as Json).containsKey(columnName);
+    final currentValue = hasPending
+        ? (update['values'] as Json)[columnName]
+        : original;
+    final result = await showDialog<({bool isNull, String text})>(
+      context: context,
+      builder: (_) => _CellEditor(
+        column: columnName,
+        dataType: '${columnMeta['data_type'] ?? ''}',
+        nullable: columnMeta['is_nullable'] == true,
+        initialNull: currentValue == null,
+        initialText: currentValue == null ? '' : '$currentValue',
+      ),
+    );
+    if (result == null || !mounted) return;
+    mergeFieldChange(
+      row: row,
+      column: columnName,
+      isNull: result.isNull,
+      text: result.text,
+      original: original,
+    );
+  }
+
+  Future<void> editRow({List<dynamic>? row}) async {
+    if (!widget.editable || busy) return;
+    if (row == null && changes.length >= 100) {
+      showMessage(context, 'Se alcanzó el máximo de 100 cambios pendientes.');
+      return;
+    }
+    final values = await showDialog<Json>(
+      context: context,
+      builder: (_) =>
+          _RowEditor(columns: widget.columns, names: names, row: row),
+    );
+    if (!mounted || values == null) return;
+    if (row == null) {
+      setState(() => changes.add({'kind': 'insert', 'values': values}));
+      return;
+    }
+    for (final entry in values.entries) {
+      final index = names.indexOf(entry.key);
+      final original = index >= 0 && index < row.length ? row[index] : null;
+      mergeFieldChange(
+        row: row,
+        column: entry.key,
+        isNull: entry.value == null,
+        text: entry.value == null ? '' : '${entry.value}',
+        original: original,
+      );
+    }
+  }
+
+  Future<void> openCellSheet(
+    List<dynamic> row,
+    Json columnMeta,
+    dynamic value, {
+    required bool deleting,
+  }) {
+    final columnName = '${columnMeta['name']}';
+    final isPk = columnMeta['is_primary_key'] == true;
+    final locatable = canLocate(row);
+    return showCellSheet(
+      context,
+      column: columnName,
+      value: value,
+      row: row,
+      subtitle: locatable ? 'Clave primaria: ${primaryKey(row)}' : null,
+      actions: [
+        if (widget.editable && !isPk && locatable && !deleting)
+          OutlinedButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              editCell(row, columnMeta);
+            },
+            icon: const Icon(Icons.edit_outlined),
+            label: const Text('Editar valor'),
+          ),
+        if (widget.editable && locatable)
+          OutlinedButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              toggleDelete(row);
+            },
+            icon: Icon(deleting ? Icons.undo : Icons.delete_outline),
+            label: Text(deleting ? 'Cancelar eliminación' : 'Eliminar fila'),
+          ),
+      ],
+    );
+  }
+
+  void changePageSize(int size) {
+    if (busy || changes.isNotEmpty || pageSize == size) return;
+    setState(() => pageSize = size);
+    load(0);
+  }
+
+  Future<void> addFilter() async {
+    if (busy || changes.isNotEmpty) return;
+    final filter = await showDialog<ColumnFilter>(
+      context: context,
+      builder: (_) => _FilterEditor(columns: widget.columns),
+    );
+    if (filter == null || !mounted) return;
+    setState(() => filters.add(filter));
+    await load(0);
+  }
+
+  void removeFilter(int index) {
+    if (busy || changes.isNotEmpty) return;
+    setState(() => filters.removeAt(index));
+    load(0);
+  }
+
+  void cycleSort(String column) {
+    if (busy || changes.isNotEmpty) return;
+    setState(() {
+      if (sortColumn != column) {
+        sortColumn = column;
+        sortDirection = 'asc';
+      } else if (sortDirection == 'asc') {
+        sortDirection = 'desc';
+      } else {
+        sortColumn = null;
+        sortDirection = 'none';
+      }
+    });
+    load(0);
+  }
+
+  Future<void> exportPage(String mode) async {
+    try {
+      final message = await const ResultExporter().export(
+        {'columns': names, 'rows': rows},
+        csv: mode.contains('csv'),
+        share: mode.startsWith('share'),
+      );
+      if (mounted) showMessage(context, message);
+    } catch (_) {
+      if (mounted) {
+        showMessage(context, 'No se pudo exportar la página de resultados.');
+      }
+    }
+  }
+
+  Future<void> review() async {
+    if (busy || !widget.editable || changes.isEmpty) return;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text('Revisar cambios (${changes.length})'),
+          scrollable: true,
+          content: SizedBox(
+            width: 640,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Los cambios se localizan por clave primaria; otros usuarios '
+                  'pueden haber modificado esas filas mientras tanto. Si uno '
+                  'falla, se revierte la transacción completa.',
+                ),
+                const SizedBox(height: 12),
+                ...changes.asMap().entries.map((entry) {
+                  final change = entry.value;
+                  final preview = changeSqlPreview(
+                    type: widget.connection['dbType'] as String,
+                    schema: widget.schema,
+                    table: widget.table,
+                    change: change,
+                  );
+                  return Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${entry.key + 1}. ${changeSummary(change)}',
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          const SizedBox(height: 6),
+                          SelectableText(
+                            preview.sql,
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 12,
+                            ),
+                          ),
+                          if (preview.parameters.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: SelectableText(
+                                'Valores: ${preview.parameters.map((value) => value == null ? 'NULL' : '$value').join(', ')}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton(
+                              onPressed: () {
+                                setDialogState(
+                                  () => setState(
+                                    () => changes.removeAt(entry.key),
+                                  ),
+                                );
+                                if (changes.isEmpty) {
+                                  Navigator.pop(dialogContext, false);
+                                }
+                              },
+                              child: const Text('Quitar cambio'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: changes.isEmpty
+                  ? null
+                  : () => Navigator.pop(dialogContext, true),
+              child: const Text('Continuar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || proceed != true || changes.isEmpty) return;
+    await commit();
   }
 
   Future<void> commit() async {
-    if (busy || !editable || changes.isEmpty) return;
+    if (busy || !widget.editable || changes.isEmpty) return;
     final snapshot = changes
         .map((change) => Map<String, dynamic>.from(change))
         .toList();
@@ -150,8 +723,8 @@ class _TableDataPageState extends State<TableDataPage> {
       message:
           '${snapshot.length} cambios en ${widget.database} / ${widget.schema} / ${widget.table}. '
           'Android volverá a validar los metadatos y enviará todos los cambios en una transacción. '
-          'Si alguno falla, se revertirá el conjunto. Las filas se localizan por su clave primaria; '
-          'otros usuarios pueden haber cambiado sus valores.\n\n${const JsonEncoder.withIndent('  ').convert(snapshot)}',
+          'Si alguno falla, se revertirá el conjunto completo. Las filas se localizan por su clave '
+          'primaria; otros usuarios pueden haber cambiado sus valores.',
       connectionName: widget.connection['isProduction'] == true
           ? '${widget.connection['name']}'
           : null,
@@ -194,222 +767,502 @@ class _TableDataPageState extends State<TableDataPage> {
     }
   }
 
-  Future<void> leave() async {
-    if (busy) return;
-    if (changes.isNotEmpty) {
-      final accepted = await confirmAction(
-        context,
-        title: 'Descartar cambios pendientes',
-        message:
-            'Los ${changes.length} cambios todavía no se han enviado a la base.',
+  TextStyle? cellStyle(
+    dynamic value, {
+    required bool edited,
+    required bool deleting,
+  }) {
+    final base = nullCellStyle(context, value);
+    if (deleting) {
+      return (base ?? const TextStyle()).copyWith(
+        decoration: TextDecoration.lineThrough,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
       );
-      if (!mounted || !accepted) return;
-      setState(changes.clear);
-      // PopScope debe recibir primero el nuevo estado de la cola.
-      await WidgetsBinding.instance.endOfFrame;
     }
-    if (mounted) Navigator.pop(context);
+    if (edited) {
+      return (base ?? const TextStyle()).copyWith(
+        fontWeight: FontWeight.bold,
+        color: Theme.of(context).colorScheme.primary,
+      );
+    }
+    return base;
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !busy && changes.isEmpty,
-    onPopInvokedWithResult: (didPop, _) {
-      if (!didPop) leave();
-    },
-    child: Scaffold(
-      appBar: AppBar(
-        title: Text(widget.table),
-        actions: [
-          IconButton(
-            tooltip: 'Actualizar tabla',
-            onPressed: busy || changes.isNotEmpty ? null : () => load(offset),
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            '${widget.connection['name']} · ${widget.database} / ${widget.schema}',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-          if (busy) const LinearProgressIndicator(),
-          if (error != null)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: SelectableText(error!),
-              ),
-            ),
-          if (!busy && columns.isEmpty)
-            OutlinedButton(
-              onPressed: () => load(0),
-              child: const Text('Reintentar'),
-            ),
-          if (columns.isNotEmpty) ...[
+  Widget build(BuildContext context) {
+    super.build(context);
+    final locked = changes.isNotEmpty;
+    return Column(
+      children: [
+        Expanded(child: _content(context, locked)),
+        // Barra fija: con muchas filas, las acciones no quedan fuera de pantalla.
+        if (changes.isNotEmpty) _pendingBar(context),
+      ],
+    );
+  }
+
+  Future<void> discardChanges() async {
+    if (busy || changes.isEmpty) return;
+    final accepted = await confirmAction(
+      context,
+      title: 'Descartar cambios pendientes',
+      message:
+          'Los ${changes.length} cambios todavía no se han enviado a la base.',
+    );
+    if (mounted && accepted) setState(changes.clear);
+  }
+
+  Widget _pendingBar(BuildContext context) => Material(
+    elevation: 3,
+    color: Theme.of(context).colorScheme.surfaceContainerHigh,
+    child: SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
             Text(
-              editable
-                  ? 'Los cambios quedan pendientes hasta revisar y confirmar la transacción.'
-                  : widget.connection['readOnly'] == true
-                  ? 'Conexión de solo lectura.'
-                  : 'La tabla no tiene clave primaria; la edición está deshabilitada.',
+              'Cambios pendientes (${changes.length}/100)',
+              style: Theme.of(context).textTheme.titleMedium,
             ),
-            if (!hasKey)
-              const Text(
-                'Sin clave primaria, el orden entre páginas puede variar.',
-              ),
-            const Text(
-              'La paginación no mantiene una instantánea: cambios concurrentes pueden desplazar filas.',
-            ),
-            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
-              runSpacing: 8,
               children: [
-                FilledButton.icon(
-                  onPressed: !busy && editable && changes.length < 100
-                      ? () => edit()
-                      : null,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Insertar fila'),
+                TextButton(
+                  onPressed: busy ? null : discardChanges,
+                  child: const Text('Descartar'),
                 ),
-                OutlinedButton(
-                  onPressed: busy || changes.isNotEmpty || offset == 0
-                      ? null
-                      : () => load(offset - pageSize),
-                  child: const Text('Anterior'),
-                ),
-                OutlinedButton(
-                  onPressed: busy || changes.isNotEmpty || !more
-                      ? null
-                      : () => load(offset + pageSize),
-                  child: const Text('Siguiente'),
+                FilledButton(
+                  onPressed: busy ? null : review,
+                  child: const Text('Revisar y confirmar'),
                 ),
               ],
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                'Página ${offset ~/ pageSize + 1} · ${rows.length} filas',
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _content(BuildContext context, bool locked) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text(explanation),
+        if (!hasKey)
+          const Text(
+            'Sin clave primaria, el orden entre páginas puede variar.',
+          ),
+        const Text(
+          'La paginación no mantiene una instantánea: cambios concurrentes pueden desplazar filas.',
+        ),
+        if (locked)
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text(
+              'Los filtros, el orden y el tamaño de página quedan bloqueados mientras haya cambios pendientes.',
+            ),
+          ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final entry in filters.asMap().entries)
+              InputChip(
+                label: Text(filterChipLabel(entry.value)),
+                onDeleted: busy || locked
+                    ? null
+                    : () => removeFilter(entry.key),
+              ),
+            ActionChip(
+              avatar: const Icon(Icons.add, size: 18),
+              label: const Text('Añadir filtro'),
+              onPressed: busy || locked ? null : addFilter,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            const Text('Filas por página:'),
+            for (final size in pageSizes)
+              ChoiceChip(
+                label: Text('$size'),
+                selected: pageSize == size,
+                onSelected: busy || locked ? null : (_) => changePageSize(size),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (busy) const LinearProgressIndicator(),
+        if (error != null)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: SelectableText(error!),
+            ),
+          ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              onPressed: !busy && widget.editable && changes.length < 100
+                  ? () => editRow()
+                  : null,
+              icon: const Icon(Icons.add),
+              label: const Text('Insertar fila'),
+            ),
+            OutlinedButton(
+              onPressed: busy || locked || offset == 0
+                  ? null
+                  : () => load(offset - pageSize),
+              child: const Text('Anterior'),
+            ),
+            OutlinedButton(
+              onPressed: busy || locked || !more
+                  ? null
+                  : () => load(offset + pageSize),
+              child: const Text('Siguiente'),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'Exportar la página visible',
+              enabled: rows.isNotEmpty,
+              onSelected: exportPage,
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'save-csv',
+                  child: Text('Guardar página CSV'),
+                ),
+                PopupMenuItem(
+                  value: 'save-json',
+                  child: Text('Guardar página JSON'),
+                ),
+                PopupMenuItem(
+                  value: 'share-csv',
+                  child: Text('Compartir página CSV'),
+                ),
+                PopupMenuItem(
+                  value: 'share-json',
+                  child: Text('Compartir página JSON'),
+                ),
+              ],
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.ios_share),
+                    SizedBox(width: 8),
+                    Text('Exportar página'),
+                  ],
+                ),
               ),
             ),
-            if (rows.isEmpty)
-              const Text('La tabla o página no contiene filas.'),
-            if (names.isNotEmpty)
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: DataTable(
-                  columns: [
-                    const DataColumn(label: Text('Acciones')),
-                    ...names.map((name) => DataColumn(label: Text(name))),
-                  ],
-                  rows: rows.map((row) {
-                    final queued = staged(row);
-                    final enabled =
-                        !busy &&
-                        editable &&
-                        canLocate(row) &&
-                        !queued &&
-                        changes.length < 100;
-                    return DataRow(
-                      cells: [
-                        DataCell(
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (queued)
-                                const Text('Pendiente')
-                              else ...[
-                                IconButton(
-                                  tooltip: 'Editar fila',
-                                  onPressed: enabled
-                                      ? () => edit(row: row)
-                                      : null,
-                                  icon: const Icon(Icons.edit_outlined),
-                                ),
-                                IconButton(
-                                  tooltip: 'Preparar eliminación',
-                                  onPressed: enabled ? () => delete(row) : null,
-                                  icon: const Icon(Icons.delete_outline),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                        ...List.generate(
-                          names.length,
-                          (index) => DataCell(
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 260),
-                              child: SelectableText(
-                                index >= row.length || row[index] == null
-                                    ? 'NULL'
-                                    : '${row[index]}',
-                                maxLines: 3,
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text(
+            'Página ${offset ~/ pageSize + 1} · ${rows.length} filas',
+          ),
+        ),
+        if (rows.isEmpty && !busy)
+          const Text('La tabla o página no contiene filas.'),
+        if (names.isNotEmpty)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columns: [
+                if (widget.editable) const DataColumn(label: Text('Acciones')),
+                ...names.map(
+                  (name) => DataColumn(
+                    label: InkWell(
+                      onTap: busy || locked ? null : () => cycleSort(name),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(name),
+                          if (sortColumn == name)
+                            Icon(
+                              sortDirection == 'asc'
+                                  ? Icons.arrow_upward
+                                  : Icons.arrow_downward,
+                              size: 14,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              rows: rows.map((row) {
+                final locatable = canLocate(row);
+                final deleting = locatable && pendingDelete(row);
+                final update = locatable ? pendingUpdate(row) : null;
+                final hasPendingUpdate = update != null;
+                return DataRow(
+                  color: deleting
+                      ? WidgetStateProperty.all(
+                          Theme.of(
+                            context,
+                          ).colorScheme.errorContainer.withValues(alpha: .25),
+                        )
+                      : hasPendingUpdate
+                      ? WidgetStateProperty.all(
+                          Theme.of(
+                            context,
+                          ).colorScheme.primaryContainer.withValues(alpha: .18),
+                        )
+                      : null,
+                  cells: [
+                    if (widget.editable)
+                      DataCell(
+                        !locatable
+                            ? const Tooltip(
+                                message: 'Fila sin clave primaria localizable',
+                                child: Icon(Icons.block, size: 18),
+                              )
+                            : deleting
+                            ? IconButton(
+                                tooltip: 'Deshacer eliminación',
+                                onPressed: busy
+                                    ? null
+                                    : () => toggleDelete(row),
+                                icon: const Icon(Icons.undo),
+                              )
+                            : Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Editar fila',
+                                    onPressed: busy
+                                        ? null
+                                        : () => editRow(row: row),
+                                    icon: const Icon(Icons.edit_outlined),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Preparar eliminación',
+                                    onPressed: busy
+                                        ? null
+                                        : () => toggleDelete(row),
+                                    icon: const Icon(Icons.delete_outline),
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ...List.generate(names.length, (index) {
+                      final columnName = names[index];
+                      final columnMeta = widget.columns.firstWhere(
+                        (column) => column['name'] == columnName,
+                        orElse: () => <String, dynamic>{'name': columnName},
+                      );
+                      final edited =
+                          hasPendingUpdate &&
+                          (update['values'] as Json).containsKey(columnName);
+                      final original = index < row.length ? row[index] : null;
+                      final value = edited
+                          ? (update['values'] as Json)[columnName]
+                          : original;
+                      return DataCell(
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 260),
+                          child: InkWell(
+                            onTap: () => openCellSheet(
+                              row,
+                              columnMeta,
+                              value,
+                              deleting: deleting,
+                            ),
+                            child: Text(
+                              displayCell(value),
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: cellStyle(
+                                value,
+                                edited: edited,
+                                deleting: deleting,
                               ),
                             ),
                           ),
                         ),
-                      ],
-                    );
-                  }).toList(),
-                ),
-              ),
-            ExpansionTile(
-              title: const Text('Columnas y tipos'),
-              children: columns
-                  .map(
-                    (column) => ListTile(
-                      title: Text('${column['name']}'),
-                      subtitle: Text(
-                        '${column['data_type']} · ${column['is_primary_key'] == true ? 'Clave primaria · ' : ''}${column['is_nullable'] == true ? 'Permite NULL' : 'No permite NULL'}',
-                      ),
-                    ),
-                  )
-                  .toList(),
+                      );
+                    }),
+                  ],
+                );
+              }).toList(),
             ),
-          ],
-          if (changes.isNotEmpty) ...[
-            const Divider(),
-            Text(
-              'Cambios pendientes (${changes.length}/100)',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            ...changes.asMap().entries.map(
-              (entry) => Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${entry.key + 1}. ${{'insert': 'Insertar', 'update': 'Actualizar', 'delete': 'Eliminar'}[entry.value['kind']]}',
-                      ),
-                      SelectableText(
-                        const JsonEncoder.withIndent('  ').convert(entry.value),
-                      ),
-                      TextButton(
-                        onPressed: busy
-                            ? null
-                            : () => setState(() => changes.removeAt(entry.key)),
-                        child: const Text('Quitar cambio'),
-                      ),
-                    ],
+          ),
+      ],
+    );
+  }
+}
+
+class _FilterEditor extends StatefulWidget {
+  const _FilterEditor({required this.columns});
+  final List<Json> columns;
+  @override
+  State<_FilterEditor> createState() => _FilterEditorState();
+}
+
+class _FilterEditorState extends State<_FilterEditor> {
+  late String column = widget.columns.first['name'] as String;
+  String operator = 'eq';
+  final value = TextEditingController();
+  @override
+  void dispose() {
+    value.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Añadir filtro'),
+    scrollable: true,
+    content: SizedBox(
+      width: 420,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          DropdownButtonFormField<String>(
+            initialValue: column,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Columna'),
+            items: widget.columns
+                .map(
+                  (item) => DropdownMenuItem(
+                    value: item['name'] as String,
+                    child: Text('${item['name']}'),
                   ),
-                ),
-              ),
-            ),
-            FilledButton(
-              onPressed: busy ? null : commit,
-              child: const Text('Revisar y confirmar'),
+                )
+                .toList(),
+            onChanged: (selected) => setState(() => column = selected!),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: operator,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Operador'),
+            items: filterOperatorLabels.entries
+                .map(
+                  (entry) => DropdownMenuItem(
+                    value: entry.key,
+                    child: Text(entry.value),
+                  ),
+                )
+                .toList(),
+            onChanged: (selected) => setState(() => operator = selected!),
+          ),
+          if (filterOperatorNeedsValue(operator)) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: value,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(labelText: 'Valor'),
             ),
           ],
         ],
       ),
     ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancelar'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(
+          context,
+          ColumnFilter(
+            column: column,
+            operator: operator,
+            value: filterOperatorNeedsValue(operator) ? value.text : null,
+          ),
+        ),
+        child: const Text('Añadir'),
+      ),
+    ],
+  );
+}
+
+class _CellEditor extends StatefulWidget {
+  const _CellEditor({
+    required this.column,
+    required this.dataType,
+    required this.nullable,
+    required this.initialNull,
+    required this.initialText,
+  });
+  final String column;
+  final String dataType;
+  final bool nullable;
+  final bool initialNull;
+  final String initialText;
+  @override
+  State<_CellEditor> createState() => _CellEditorState();
+}
+
+class _CellEditorState extends State<_CellEditor> {
+  late final controller = TextEditingController(text: widget.initialText);
+  late bool isNull = widget.nullable && widget.initialNull;
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('Editar ${widget.column}'),
+    scrollable: true,
+    content: SizedBox(
+      width: 420,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Tipo: ${widget.dataType}'),
+          const SizedBox(height: 12),
+          if (widget.nullable)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Valor NULL'),
+              value: isNull,
+              onChanged: (value) => setState(() => isNull = value),
+            ),
+          TextField(
+            controller: controller,
+            enabled: !isNull,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(labelText: 'Valor de ${widget.column}'),
+            maxLines: 4,
+            minLines: 1,
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancelar'),
+      ),
+      FilledButton(
+        onPressed: () =>
+            Navigator.pop(context, (isNull: isNull, text: controller.text)),
+        child: const Text('Guardar'),
+      ),
+    ],
   );
 }
 
@@ -439,7 +1292,7 @@ class _RowEditorState extends State<_RowEditor> {
       controllers[name] = TextEditingController(
         text: value == null ? '' : '$value',
       );
-      modes[name] = 'omit';
+      modes[name] = inserting ? initialInsertMode(column) : 'omit';
     }
   }
 
@@ -478,7 +1331,7 @@ class _RowEditorState extends State<_RowEditor> {
           Text(
             inserting
                 ? 'Omitir utiliza el valor predeterminado de la base. NULL y texto vacío son valores distintos.'
-                : 'Solo se enviarán los campos elegidos. La clave primaria no se modifica.',
+                : 'Solo se enviarán los campos elegidos; se fusionan con otras ediciones pendientes de la misma fila. La clave primaria no se modifica.',
           ),
           if (error != null)
             Text(
@@ -488,6 +1341,7 @@ class _RowEditorState extends State<_RowEditor> {
           ...widget.columns.map((column) {
             final name = column['name'] as String;
             final locked = !inserting && column['is_primary_key'] == true;
+            final hint = inserting ? insertModeHint(column) : null;
             return Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Column(
@@ -502,6 +1356,8 @@ class _RowEditorState extends State<_RowEditor> {
                       isExpanded: true,
                       decoration: InputDecoration(
                         labelText: 'Acción para $name',
+                        helperText: modes[name] == 'omit' ? hint : null,
+                        helperMaxLines: 2,
                       ),
                       items: [
                         DropdownMenuItem(
