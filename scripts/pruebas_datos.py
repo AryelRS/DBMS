@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Bases desechables para probar en el teléfono la manipulación de datos.
 
-Levanta PostgreSQL 16 y MariaDB 11.4 en Docker, con datos en tmpfs y
+Levanta PostgreSQL 16 y MySQL 8.4 (y, opcionalmente, MariaDB 11.4) en
+Docker, con datos en tmpfs y
 contraseñas aleatorias que solo existen en `$XDG_RUNTIME_DIR` (0600) mientras
 los contenedores viven. Los puertos se publican en 127.0.0.1 del equipo y
 `adb reverse` los expone como 127.0.0.1 del teléfono, sin abrirlos a la red.
@@ -11,9 +12,9 @@ La configuración se entrega igual que en `secretos_pruebas.py`: por
 prueba `integration_test/datos_real_test.dart` la borra al leerla.
 
 Uso:
-  scripts/pruebas_datos.py iniciar                 # crea contenedores y datos
+  scripts/pruebas_datos.py iniciar [--mariadb]      # crea contenedores y datos
   scripts/pruebas_datos.py ejecutar -d <id> [--sin-reinstalar] [-- args de flutter test]
-  scripts/pruebas_datos.py sql pg|maria            # consola en el contenedor
+  scripts/pruebas_datos.py sql pg|mysql|maria       # consola en el contenedor
   scripts/pruebas_datos.py detener                 # elimina contenedores y estado
 """
 import argparse
@@ -31,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
 STATE = RUNTIME / "dbms-pruebas-datos.json"
 PG = {"name": "dbms-prueba-pg", "image": "postgres:16", "port": 55432}
+MYSQL = {"name": "dbms-prueba-mysql", "image": "mysql:8.4", "port": 53307}
 MARIA = {"name": "dbms-prueba-maria", "image": "mariadb:11.4", "port": 53306}
 
 PG_SEED = """
@@ -77,7 +79,8 @@ CREATE TABLE public.notas (id int PRIMARY KEY, texto text);
 INSERT INTO public.notas VALUES (1, 'esquema public');
 """
 
-MARIA_SEED = """
+# Válido en MySQL 8.4 y MariaDB 11.4.
+MYSQL_SEED = """
 CREATE TABLE clientes (
   id bigint AUTO_INCREMENT PRIMARY KEY,
   nombre varchar(80) NOT NULL,
@@ -145,12 +148,14 @@ def _wait(check: list[str], label: str) -> None:
     sys.exit(f"{label} no quedó lista en 90 s.")
 
 
-def command_start(_args) -> None:
+def command_start(args) -> None:
     command_stop(None, quiet=True)
     state = {
         "pg": {"password": secrets.token_urlsafe(18), "port": PG["port"]},
-        "maria": {"password": secrets.token_urlsafe(18), "port": MARIA["port"]},
+        "mysql": {"password": secrets.token_urlsafe(18), "port": MYSQL["port"]},
     }
+    if args.mariadb:
+        state["maria"] = {"password": secrets.token_urlsafe(18), "port": MARIA["port"]}
     _write_state(state)
     _run(
         "docker", "run", "-d", "--rm", "--name", PG["name"], "--memory", "384m",
@@ -159,24 +164,47 @@ def command_start(_args) -> None:
         "-e", f"POSTGRES_PASSWORD={state['pg']['password']}", PG["image"],
     )
     _run(
-        "docker", "run", "-d", "--rm", "--name", MARIA["name"], "--memory", "512m",
-        "--tmpfs", "/var/lib/mysql", "-p", f"127.0.0.1:{MARIA['port']}:3306",
-        "-e", f"MARIADB_ROOT_PASSWORD={secrets.token_urlsafe(18)}",
-        "-e", "MARIADB_DATABASE=dbms_datos", "-e", "MARIADB_USER=dbms_app",
-        "-e", f"MARIADB_PASSWORD={state['maria']['password']}", MARIA["image"],
-        "--innodb-buffer-pool-size=64M", "--character-set-server=utf8mb4",
-        "--collation-server=utf8mb4_unicode_ci",
+        "docker", "run", "-d", "--rm", "--name", MYSQL["name"], "--memory", "768m",
+        "--tmpfs", "/var/lib/mysql", "-p", f"127.0.0.1:{MYSQL['port']}:3306",
+        "-e", f"MYSQL_ROOT_PASSWORD={secrets.token_urlsafe(18)}",
+        "-e", "MYSQL_DATABASE=dbms_datos", "-e", "MYSQL_USER=dbms_app",
+        "-e", f"MYSQL_PASSWORD={state['mysql']['password']}", MYSQL["image"],
+        "--innodb-buffer-pool-size=64M", "--performance-schema=OFF",
+        "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
     )
+    if args.mariadb:
+        _run(
+            "docker", "run", "-d", "--rm", "--name", MARIA["name"], "--memory", "512m",
+            "--tmpfs", "/var/lib/mysql", "-p", f"127.0.0.1:{MARIA['port']}:3306",
+            "-e", f"MARIADB_ROOT_PASSWORD={secrets.token_urlsafe(18)}",
+            "-e", "MARIADB_DATABASE=dbms_datos", "-e", "MARIADB_USER=dbms_app",
+            "-e", f"MARIADB_PASSWORD={state['maria']['password']}", MARIA["image"],
+            "--innodb-buffer-pool-size=64M", "--character-set-server=utf8mb4",
+            "--collation-server=utf8mb4_unicode_ci",
+        )
     _wait(["docker", "exec", PG["name"], "pg_isready", "-U", "dbms_app", "-d", "dbms_datos", "-h", "127.0.0.1"], "PostgreSQL")
     # El script de arranque de la imagen reinicia el servidor; se espera a la conexión TCP estable.
     time.sleep(2)
     _wait(["docker", "exec", PG["name"], "pg_isready", "-U", "dbms_app", "-d", "dbms_datos", "-h", "127.0.0.1"], "PostgreSQL")
     _run("docker", "exec", "-i", PG["name"], "psql", "-v", "ON_ERROR_STOP=1", "-q",
          "-U", "dbms_app", "-d", "dbms_datos", data=PG_SEED.encode())
-    _wait(["docker", "exec", MARIA["name"], "healthcheck.sh", "--connect", "--innodb_initialized"], "MariaDB")
-    _run("docker", "exec", "-i", "-e", f"MYSQL_PWD={state['maria']['password']}", MARIA["name"],
-         "mariadb", "-u", "dbms_app", "dbms_datos", data=MARIA_SEED.encode())
-    print(f"PostgreSQL 16 en 127.0.0.1:{PG['port']} y MariaDB 11.4 en 127.0.0.1:{MARIA['port']} (base dbms_datos, usuario dbms_app).")
+    # La imagen de MySQL arranca un servidor temporal sin red antes del definitivo:
+    # se espera a que el usuario de la aplicación pueda consultar por TCP.
+    mysql_ready = ["docker", "exec", "-e", f"MYSQL_PWD={state['mysql']['password']}", MYSQL["name"],
+                   "mysql", "-h", "127.0.0.1", "-u", "dbms_app", "dbms_datos", "-e", "SELECT 1"]
+    _wait(mysql_ready, "MySQL")
+    # Sin locale, el cliente de la imagen usaría latin1 y codificaría dos veces «Código».
+    _run("docker", "exec", "-i", "-e", f"MYSQL_PWD={state['mysql']['password']}", MYSQL["name"],
+         "mysql", "--default-character-set=utf8mb4", "-h", "127.0.0.1", "-u", "dbms_app", "dbms_datos",
+         data=MYSQL_SEED.encode())
+    engines = [f"PostgreSQL 16 en 127.0.0.1:{PG['port']}", f"MySQL 8.4 en 127.0.0.1:{MYSQL['port']}"]
+    if args.mariadb:
+        _wait(["docker", "exec", MARIA["name"], "healthcheck.sh", "--connect", "--innodb_initialized"], "MariaDB")
+        _run("docker", "exec", "-i", "-e", f"MYSQL_PWD={state['maria']['password']}", MARIA["name"],
+             "mariadb", "--default-character-set=utf8mb4", "-u", "dbms_app", "dbms_datos",
+             data=MYSQL_SEED.encode())
+        engines.append(f"MariaDB 11.4 en 127.0.0.1:{MARIA['port']}")
+    print(", ".join(engines) + " (base dbms_datos, usuario dbms_app).")
     print(f"Contraseñas aleatorias en {STATE} (0600); desaparecen con «detener».")
 
 
@@ -184,8 +212,11 @@ def command_sql(args) -> None:
     state = _load_state()
     if args.motor == "pg":
         os.execvp("docker", ["docker", "exec", "-it", PG["name"], "psql", "-U", "dbms_app", "-d", "dbms_datos"])
-    os.execvp("docker", ["docker", "exec", "-it", "-e", f"MYSQL_PWD={state['maria']['password']}",
-                         MARIA["name"], "mariadb", "-u", "dbms_app", "dbms_datos"])
+    if args.motor not in state:
+        sys.exit(f"El motor {args.motor} no está en marcha.")
+    spec, client = (MYSQL, "mysql") if args.motor == "mysql" else (MARIA, "mariadb")
+    os.execvp("docker", ["docker", "exec", "-it", "-e", f"MYSQL_PWD={state[args.motor]['password']}",
+                         spec["name"], client, "--default-character-set=utf8mb4", "-u", "dbms_app", "dbms_datos"])
 
 
 def _adb(device: str, *args: str, data: bytes | None = None) -> subprocess.CompletedProcess:
@@ -203,12 +234,11 @@ def _install_debug_app(device: str) -> None:
 def command_run(args) -> None:
     state = _load_state()
     config = {
-        "pg": {"host": "127.0.0.1", "puerto": state["pg"]["port"], "base": "dbms_datos",
-               "usuario": "dbms_app", "contrasena": state["pg"]["password"]},
-        "maria": {"host": "127.0.0.1", "puerto": state["maria"]["port"], "base": "dbms_datos",
-                  "usuario": "dbms_app", "contrasena": state["maria"]["password"]},
+        motor: {"host": "127.0.0.1", "puerto": value["port"], "base": "dbms_datos",
+                "usuario": "dbms_app", "contrasena": value["password"]}
+        for motor, value in state.items()
     }
-    for motor in ("pg", "maria"):
+    for motor in state:
         port = str(state[motor]["port"])
         if _adb(args.device, "reverse", f"tcp:{port}", f"tcp:{port}").returncode != 0:
             sys.exit("No se pudo configurar adb reverse.")
@@ -226,7 +256,7 @@ def command_run(args) -> None:
         code = subprocess.run(command, cwd=ROOT).returncode
     finally:
         _adb(args.device, "shell", "run-as", APP, "rm", "-f", DEVICE_FILE)
-        for motor in ("pg", "maria"):
+        for motor in state:
             _adb(args.device, "reverse", "--remove", f"tcp:{state[motor]['port']}")
     if not args.sin_reinstalar:
         _install_debug_app(args.device)
@@ -234,7 +264,7 @@ def command_run(args) -> None:
 
 
 def command_stop(_args, quiet: bool = False) -> None:
-    for spec in (PG, MARIA):
+    for spec in (PG, MYSQL, MARIA):
         subprocess.run(["docker", "rm", "-f", spec["name"]], capture_output=True)
     if STATE.exists():
         STATE.unlink()
@@ -245,10 +275,12 @@ def command_stop(_args, quiet: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bases desechables para pruebas de datos en dispositivo.")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("iniciar").set_defaults(func=command_start)
+    start = commands.add_parser("iniciar")
+    start.add_argument("--mariadb", action="store_true", help="añade también MariaDB 11.4")
+    start.set_defaults(func=command_start)
     commands.add_parser("detener").set_defaults(func=command_stop)
     sql = commands.add_parser("sql")
-    sql.add_argument("motor", choices=["pg", "maria"])
+    sql.add_argument("motor", choices=["pg", "mysql", "maria"])
     sql.set_defaults(func=command_sql)
     run = commands.add_parser("ejecutar")
     run.add_argument("-d", "--device", required=True, help="identificador de adb")

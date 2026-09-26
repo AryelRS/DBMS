@@ -31,7 +31,8 @@ Json _loadConfig() {
 // ignore: avoid_print
 void _log(String line) => print('DBMS-DATOS $line');
 
-const _engines = {'pg': 'postgres', 'maria': 'mysql'};
+/// PostgreSQL y MySQL son obligatorios; MariaDB solo si se inició.
+const _engines = {'pg': 'postgres', 'mysql': 'mysql', 'maria': 'mysql'};
 
 Json _connection(
   String motor, {
