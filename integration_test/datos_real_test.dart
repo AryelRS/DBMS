@@ -7,11 +7,13 @@
 // credenciales son aleatorias, efímeras y no se guardan en el repositorio.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dbms/app.dart';
 import 'package:dbms/core/database_gateway.dart';
 import 'package:dbms/features/browse/relational/table_sql.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -180,6 +182,42 @@ Future<void> _reveal(WidgetTester tester, Finder finder) async {
   await _waitFor(tester, finder);
 }
 
+const _exportDir = '/data/user/0/dev.aryel.dbms/cache/exports';
+
+/// Contenido descomprimido de una entrada de un ZIP (XLSX), sin dependencias.
+String _zipEntry(List<int> zip, String name) {
+  final data = ByteData.sublistView(Uint8List.fromList(zip));
+  var offset = 0;
+  while (offset + 30 <= zip.length &&
+      data.getUint32(offset, Endian.little) == 0x04034b50) {
+    final flags = data.getUint16(offset + 6, Endian.little);
+    final method = data.getUint16(offset + 8, Endian.little);
+    var compressed = data.getUint32(offset + 18, Endian.little);
+    final nameLength = data.getUint16(offset + 26, Endian.little);
+    final extraLength = data.getUint16(offset + 28, Endian.little);
+    final entryName = utf8.decode(
+      zip.sublist(offset + 30, offset + 30 + nameLength),
+    );
+    final start = offset + 30 + nameLength + extraLength;
+    if (flags & 0x08 != 0) {
+      // Escritura en streaming: el tamaño va en el descriptor posterior.
+      var end = start;
+      while (data.getUint32(end, Endian.little) != 0x08074b50) {
+        end++;
+      }
+      compressed = end - start;
+    }
+    final bytes = zip.sublist(start, start + compressed);
+    if (entryName == name) {
+      return utf8.decode(
+        method == 8 ? ZLibDecoder(raw: true).convert(bytes) : bytes,
+      );
+    }
+    offset = start + compressed + (flags & 0x08 != 0 ? 16 : 0);
+  }
+  throw StateError('Sin entrada $name en el ZIP');
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -328,6 +366,109 @@ void main() {
         }
       },
       timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
+  for (final motor in _engines.keys) {
+    testWidgets(
+      '$motor: exportación completa en CSV, JSON y XLSX',
+      (tester) async {
+        if (_config[motor] == null) {
+          return markTestSkipped('Sin bases de prueba');
+        }
+        final gateway = NativeDatabaseGateway();
+        final id = await _save(gateway, _connection(motor));
+        final table = _table(motor, 'exportar_prueba');
+        const files = MethodChannel('dev.aryel.dbms/files');
+        Future<Json> export(String format, {String? sql, int? maxRows}) async =>
+            jsonMap(
+              await gateway.call('exportQuery', {
+                'connectionId': id,
+                'database': 'dbms_datos',
+                'schema': '',
+                'sql': sql ?? 'SELECT * FROM $table ORDER BY id',
+                'format': format,
+                'executionId': _id(),
+                'maxRows': maxRows ?? 1000000,
+              }),
+            );
+        const digits =
+            '(SELECT 0 n UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 '
+            'UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9)';
+        try {
+          // 2.500 filas generadas: más que el tamaño de lote del cursor (1.000).
+          final generate = motor == 'pg'
+              ? 'INSERT INTO $table (id, texto, importe) '
+                    "SELECT n, 'fila ' || n, n * 1.5 FROM generate_series(4, 2503) AS n"
+              : 'INSERT INTO $table (id, texto, importe) '
+                    "SELECT a.n * 1000 + b.n * 100 + c.n * 10 + d.n + 4, 'fila', 1.5 "
+                    'FROM $digits a, $digits b, $digits c, $digits d '
+                    'WHERE a.n * 1000 + b.n * 100 + c.n * 10 + d.n < 2500';
+          final created = await _script(gateway, id, [
+            'DROP TABLE IF EXISTS $table',
+            'CREATE TABLE $table (id int PRIMARY KEY, texto varchar(200), importe decimal(30,3))',
+            "INSERT INTO $table VALUES (1, '=SUMA(A1)', 12345678901234567890.125), "
+                "(2, 'con \"comillas\", coma y ñ', NULL), (3, NULL, -7.5)",
+            generate,
+          ]);
+          expect(created['failedIndex'], -1, reason: jsonEncode(created));
+
+          final csv = await export('csv');
+          _log('EXPORTACIÓN csv | $motor | ${jsonEncode(csv)}');
+          expect(csv['rows'], 2503);
+          expect(csv['truncated'], isFalse);
+          final csvFile = File('$_exportDir/${csv['exportId']}');
+          final csvBytes = csvFile.readAsBytesSync();
+          expect(csvBytes.take(3), [0xEF, 0xBB, 0xBF]);
+          final lines = utf8.decode(csvBytes.sublist(3)).split('\r\n');
+          expect(lines.first, '"id","texto","importe"');
+          expect(lines[1], '"1","\'=SUMA(A1)","12345678901234567890.125"');
+          // NULL es un campo vacío sin comillas; `""` sería texto vacío.
+          expect(lines[2], '"2","con ""comillas"", coma y ñ",');
+          expect(lines.where((line) => line.isNotEmpty).length, 2504);
+
+          final json = await export('json');
+          final decoded = jsonMap(
+            jsonDecode(
+              File('$_exportDir/${json['exportId']}').readAsStringSync(),
+            ),
+          );
+          expect(decoded['columns'], ['id', 'texto', 'importe']);
+          expect((decoded['rows'] as List).length, 2503);
+          expect((decoded['rows'] as List)[1], [
+            2,
+            'con "comillas", coma y ñ',
+            null,
+          ]);
+
+          final xlsx = await export('xlsx');
+          final zip = File('$_exportDir/${xlsx['exportId']}').readAsBytesSync();
+          final sheet = _zipEntry(zip, 'xl/worksheets/sheet1.xml');
+          expect(RegExp('<row[ >]').allMatches(sheet).length, 2504);
+          expect(sheet, contains('=SUMA(A1)'));
+          _log('EXPORTACIÓN xlsx | $motor | ${zip.length} bytes');
+
+          final limited = await export('csv', maxRows: 10);
+          expect(limited['rows'], 10);
+          expect(limited['truncated'], isTrue);
+
+          await files.invokeMethod<void>('discardExport', {
+            'exportId': csv['exportId'],
+          });
+          expect(csvFile.existsSync(), isFalse);
+
+          try {
+            await export('csv', sql: 'DELETE FROM $table');
+            fail('Debía rechazar SQL de escritura');
+          } on DatabaseException catch (error) {
+            _log('RECHAZO exportación | $motor | ${error.message}');
+          }
+        } finally {
+          await _script(gateway, id, ['DROP TABLE IF EXISTS $table']);
+          await gateway.call('deleteConnection', {'id': id});
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 4)),
     );
   }
 
