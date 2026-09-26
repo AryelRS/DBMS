@@ -4,7 +4,6 @@ import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.Statement;
@@ -292,23 +291,9 @@ final class DirectJdbcScriptRunner {
 
     private static void applySchema(Connection connection, String dbType, String schema) throws Exception {
         if ("postgres".equals(dbType) && schema != null && !schema.trim().isEmpty()) {
-            setSearchPath(connection, schema.trim());
+            DirectJdbcSchema.setSearchPath(connection, schema.trim());
         }
         // MySQL: la base ya actúa como catálogo. SQL Server (jTDS): setSchema no está implementado.
-    }
-
-    /**
-     * {@code Connection.setSchema} (JDBC 4.1) no está disponible en el android.jar de
-     * compilación; se fija {@code search_path} con una sentencia parametrizada. El
-     * esquema viaja como parámetro y {@code quote_ident} lo cita en el servidor, sin
-     * concatenar SQL con el valor.
-     */
-    private static void setSearchPath(Connection connection, String schema) throws Exception {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT set_config('search_path', quote_ident(?), false)")) {
-            statement.setString(1, schema);
-            statement.execute();
-        }
     }
 
     private static boolean safeRollback(Connection connection) {

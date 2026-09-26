@@ -48,7 +48,7 @@ final class DirectJdbcQueryRunner {
                 ? pool.borrow(config, database)
                 : DirectJdbcConnectionFactory.open(config, database)) {
             connection.setReadOnly(readOnly);
-            if (applySchema) setSearchPath(connection, schema.trim());
+            if (applySchema) DirectJdbcSchema.setSearchPath(connection, schema.trim());
             try (Statement statement = parameters == null ? connection.createStatement()
                     : connection.prepareStatement(sql)) {
                 statement.setQueryTimeout(Math.max(1, config.optInt("queryTimeoutSecs", 60)));
@@ -102,20 +102,6 @@ final class DirectJdbcQueryRunner {
                 // devolverla al grupo con estado de sesión contaminado.
                 if (applySchema) restoreSchema(connection);
             }
-        }
-    }
-
-    /**
-     * {@code Connection.setSchema} (JDBC 4.1) no está disponible en el android.jar de
-     * compilación; se fija {@code search_path} con una sentencia parametrizada. El
-     * esquema viaja como parámetro y {@code quote_ident} lo cita en el servidor, sin
-     * concatenar SQL con el valor.
-     */
-    private static void setSearchPath(Connection connection, String schema) throws Exception {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT set_config('search_path', quote_ident(?), false)")) {
-            statement.setString(1, schema);
-            statement.execute();
         }
     }
 

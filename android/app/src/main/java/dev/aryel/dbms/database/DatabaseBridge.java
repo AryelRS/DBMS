@@ -67,6 +67,7 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
             case "tableTransaction": tableTransaction(call); break;
             case "query": query(call); break;
             case "script": script(call); break;
+            case "exportQuery": exportQuery(call); break;
             case "redis": redis(call); break;
             case "mongo": mongo(call); break;
             case "etcd": etcd(call); break;
@@ -102,6 +103,9 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
     // Los scripts usan una conexión dedicada (nunca el grupo): su estado de sesión
     // (search_path, transacciones) no debe filtrarse a otra petición.
     private final DirectJdbcScriptRunner scriptRunner = new DirectJdbcScriptRunner();
+    // También una conexión dedicada: una exportación completa puede tardar y no debe
+    // ocupar una conexión del grupo de solo lectura.
+    private final DirectJdbcExporter exporter = new DirectJdbcExporter();
 
     private DirectConnectionStore store() {
         return new DirectConnectionStore(getContext());
@@ -471,6 +475,29 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
         });
     }
 
+    /**
+     * Exporta el resultado COMPLETO de una consulta de lectura (no solo la página) a
+     * un archivo de la caché privada, sin pasarlo por Flutter. Reutiliza la conexión
+     * guardada como {@code query}/{@code script}; la seguridad de solo lectura se
+     * valida dentro de {@link DirectJdbcExporter} antes de abrir la conexión.
+     */
+    public void exportQuery(DatabaseCall call) {
+        run(call, () -> {
+            JSONObject config = requiredConfig(call.getString("connectionId"));
+            String sql = DirectJson.required(call.getString("sql"), "sql").trim();
+            return exporter.execute(
+                    getContext(),
+                    config,
+                    call.getString("database", ""),
+                    call.getString("schema", ""),
+                    sql,
+                    call.getArray("parameters"),
+                    DirectJson.required(call.getString("format"), "format"),
+                    call.getString("executionId", ""),
+                    call.getInt("maxRows", DirectJdbcExporter.DEFAULT_MAX_ROWS));
+        });
+    }
+
     public void redis(DatabaseCall call) {
         run(call, () -> {
             JSONObject config = requiredConfig(call.getString("connectionId"));
@@ -512,7 +539,8 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
         run(call, () -> {
             boolean queryCancelled = queryRunner.cancel(call.getString("executionId")).optBoolean("cancelled", false);
             boolean scriptCancelled = scriptRunner.cancel(call.getString("executionId"));
-            return new BridgeObject().put("cancelled", queryCancelled || scriptCancelled);
+            boolean exportCancelled = exporter.cancel(call.getString("executionId"));
+            return new BridgeObject().put("cancelled", queryCancelled || scriptCancelled || exportCancelled);
         });
     }
 
