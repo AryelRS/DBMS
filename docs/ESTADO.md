@@ -258,6 +258,24 @@ Ninguna de las dos contraseñas aparece en la salida de las pruebas ni en 128.09
 
 Este equipo no tiene `rg` en el `PATH`, que exige `verificar_sin_google.sh`. Se usó un binario `rg` ya presente en el equipo, añadido al `PATH` solo para esa orden.
 
+### Inserción en tablas con clave sin autoincremento (28 de septiembre)
+
+**Defecto informado por el usuario.** Al insertar en `public.notas` (`id int PRIMARY KEY`, sin autoincremento ni predeterminado), el formulario permitía «Omitir (predeterminado)» para `id`. Al confirmar, PostgreSQL rechazaba la fila con su mensaje en inglés: «null value in column "id" … violates not-null constraint».
+
+**Corrección** (`6771cd6`):
+- Una columna NOT NULL sin predeterminado ni autoincremento no ofrece «Omitir» y se marca como obligatoria.
+- Un valor vacío en una columna no textual (número, fecha, booleano, uuid, JSON) se señala en el propio campo antes de añadirlo a pendientes.
+- `DirectErrors` antepone una explicación en español a las violaciones de NOT NULL, unicidad, clave foránea y CHECK, según el SQLSTATE de PostgreSQL y el código de MySQL/MariaDB (1048, 1364, 1062, 1451, 1452, 3819), y conserva el detalle del servidor.
+
+**Prueba real**: **24/24** en el teléfono con PostgreSQL 16.15 y MySQL 8.4.11.
+- Recorrido de la interfaz sobre `public.notas`:
+  1. «Añadir a pendientes» con `id` vacío se rechaza sin enviar nada.
+  2. Con `id` = 2 y `texto` = «prueba» se confirma la transacción, verificada en la base.
+- En ambos motores, `lineas` sin `producto` devuelve «Falta un valor obligatorio…» y una clave primaria repetida devuelve «Ya existe una fila…».
+- Sin contraseñas en 135.052 líneas de logcat.
+
+**Comprobaciones:** Flutter 254 pruebas y JUnit 118.
+
 ## Pendientes priorizados
 
 0. Seguridad (ver `SEGURIDAD.md`): excluir componentes Huawei/Pushwoosh exportados cuando no estén configurados (S4, S5); confirmar la huella SSH en el primer uso (S6); opción `FLAG_SECURE` (S10); AAD en la bóveda con migración (S11).
