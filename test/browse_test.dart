@@ -33,6 +33,11 @@ class RelationalBrowseGateway implements DatabaseGateway {
           {'name': 'basedatos'},
         ];
       }
+      if (kind == 'schemas') {
+        return [
+          {'name': 'public'},
+        ];
+      }
       if (kind == 'tables') {
         final offset = arguments['offset'] as int;
         final limit = arguments['limit'] as int;
@@ -176,6 +181,85 @@ void main() {
         find.text('Las vistas se pueden consultar, pero no se editan.'),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    '«Nueva tabla» abre el diseñador y vuelve sin recargar si no se creó nada',
+    (tester) async {
+      final gateway = RelationalBrowseGateway();
+      await openTablesLevel(tester, gateway);
+      // Llamada de la lista de tablas del explorador: `limit: pageSize + 1`
+      // (51), distinta de la que usa el diseñador para el selector de FK
+      // (`limit: 500`), así se distingue una recarga del explorador de la
+      // carga interna del propio diseñador.
+      int tablesListCalls() => gateway.calls
+          .where(
+            (call) =>
+                call.$1 == 'metadata' &&
+                call.$2['kind'] == 'tables' &&
+                call.$2['limit'] == 51,
+          )
+          .length;
+      final callsBefore = tablesListCalls();
+      expect(find.widgetWithText(FilledButton, 'Nueva tabla'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Nueva tabla'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Nueva tabla'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('tabla_1'), findsOneWidget);
+      // No se creó ninguna tabla: el explorador no vuelve a pedir la lista.
+      expect(tablesListCalls(), callsBefore);
+    },
+  );
+
+  testWidgets(
+    '«Nueva tabla» no se ofrece en conexiones de solo lectura ni en SQL Server',
+    (tester) async {
+      final gateway = RelationalBrowseGateway();
+      tester.view.physicalSize = const Size(800, 6000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final readOnlyWorkspace = Workspace(gateway)
+        ..connections = [
+          {'id': 'c1', 'name': 'MySQL', 'dbType': 'mysql', 'readOnly': true},
+        ]
+        ..selectedId = 'c1';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: BrowsePage(workspace: readOnlyWorkspace)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Cargar datos'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('basedatos'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(FilledButton, 'Nueva tabla'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      final sqlServerWorkspace = Workspace(gateway)
+        ..connections = [
+          {'id': 'c2', 'name': 'SQL Server', 'dbType': 'sqlserver'},
+        ]
+        ..selectedId = 'c2';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: BrowsePage(workspace: sqlServerWorkspace)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Cargar datos'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('basedatos'));
+      await tester.pumpAndSettle();
+      expect(find.text('Esquemas'), findsOneWidget);
+      await tester.tap(find.text('public'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tablas'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Nueva tabla'), findsNothing);
     },
   );
 }

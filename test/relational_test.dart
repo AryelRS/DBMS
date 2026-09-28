@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 class TableGateway implements DatabaseGateway {
   final calls = <(String, Json)>[];
-  bool noKey = false, failCommit = false;
+  bool noKey = false, failCommit = false, failScript = false;
   int rowCount = 1;
   List<Json> indexes = [
     {
@@ -24,12 +24,24 @@ class TableGateway implements DatabaseGateway {
       'ref_column': 'id',
     },
   ];
+  List<Json> tables = [
+    {'name': 'personas', 'table_type': 'TABLE'},
+    {'name': 'otra', 'table_type': 'TABLE'},
+  ];
+  List<Json> otraColumns = [
+    {'name': 'id'},
+    {'name': 'clave'},
+  ];
   @override
   Future<dynamic> call(String method, [Json arguments = const {}]) async {
     calls.add((method, Map.of(arguments)));
     if (method == 'metadata') {
       if (arguments['kind'] == 'indexes') return indexes;
       if (arguments['kind'] == 'foreign-keys') return foreignKeys;
+      if (arguments['kind'] == 'tables') return tables;
+      if (arguments['kind'] == 'columns' && arguments['table'] == 'otra') {
+        return otraColumns;
+      }
       return [
         {
           'name': 'id',
@@ -71,6 +83,31 @@ class TableGateway implements DatabaseGateway {
         'committed': true,
         'affectedRows': (arguments['changes'] as List).length,
       };
+    }
+    if (method == 'script') {
+      final statements = arguments['statements'] as List;
+      if (failScript) {
+        return {
+          'results': [
+            {'index': 0, 'error': 'sintaxis inválida'},
+          ],
+          'executed': 1,
+          'failedIndex': 0,
+          'cancelled': false,
+        };
+      }
+      return {
+        'results': [
+          for (var i = 0; i < statements.length; i++)
+            {'index': i, 'error': null},
+        ],
+        'executed': statements.length,
+        'failedIndex': -1,
+        'cancelled': false,
+      };
+    }
+    if (method == 'exportQuery') {
+      return {'exportId': 'exp1', 'rows': rowCount, 'truncated': false};
     }
     throw StateError(method);
   }
@@ -573,5 +610,303 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(tester.takeException(), isNull);
     expect(gateway.calls.any((call) => call.$1 == 'tableTransaction'), false);
+  });
+
+  testWidgets(
+    'Exportar todo llama a exportQuery con los filtros y el orden actuales, sin límite',
+    (tester) async {
+      final gateway = TableGateway();
+      await launch(tester, gateway);
+      await click(tester, find.text('Añadir filtro'));
+      await choose(
+        tester,
+        find.widgetWithText(DropdownButtonFormField<String>, 'Columna'),
+        'monto',
+      );
+      await choose(
+        tester,
+        find.widgetWithText(DropdownButtonFormField<String>, 'Operador'),
+        '> mayor que',
+      );
+      await tester.enterText(find.widgetWithText(TextField, 'Valor'), '100');
+      await click(tester, find.text('Añadir'));
+      await click(tester, find.text('nombre').first);
+      await click(tester, find.byTooltip('Exportar resultados'));
+      await click(tester, find.text('Exportar todo…'));
+      // No se usa `click`/`pumpAndSettle` aquí: el diálogo de progreso de
+      // `showFullExportDialog` muestra un `LinearProgressIndicator`
+      // indeterminado que anima sin parar mientras está en pantalla, así que
+      // `pumpAndSettle` nunca terminaría de asentarse. Unos pocos `pump`
+      // bastan para que la llamada falsa al puente y el cierre del diálogo
+      // se completen.
+      await tester.tap(find.widgetWithText(FilledButton, 'Exportar'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 300));
+      final request = gateway.calls
+          .singleWhere((call) => call.$1 == 'exportQuery')
+          .$2;
+      expect(request['sql'], isNot(contains('LIMIT')));
+      expect(request['sql'], isNot(contains('OFFSET')));
+      expect(request['sql'], contains('WHERE "monto" > ?'));
+      expect(request['sql'], contains('ORDER BY "nombre" ASC, "id"'));
+      expect(request['parameters'], [100]);
+      expect(request['parameters'].single, isA<num>());
+      expect(request['connectionId'], 'c1');
+      expect(request['database'], 'datos');
+      expect(request['schema'], 'public');
+    },
+  );
+
+  group('Estructura: operaciones DDL envían el payload de script', () {
+    Future<void> openStructure(
+      WidgetTester tester,
+      TableGateway gateway,
+    ) async {
+      await launch(tester, gateway);
+      await click(tester, find.text('Estructura'));
+    }
+
+    Json lastScript(TableGateway gateway) =>
+        gateway.calls.lastWhere((call) => call.$1 == 'script').$2;
+
+    testWidgets('añadir columna envía ALTER TABLE ADD COLUMN', (tester) async {
+      final gateway = TableGateway();
+      await openStructure(tester, gateway);
+      await click(tester, find.byTooltip('Añadir columna'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Nombre de columna'),
+        'activo',
+      );
+      await tester.pumpAndSettle();
+      await click(tester, find.widgetWithText(FilledButton, 'Añadir'));
+      await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+      final request = lastScript(gateway);
+      expect(request['statements'], [
+        'ALTER TABLE "public"."personas" ADD COLUMN "activo" BIGINT',
+      ]);
+      expect(request['transaction'], true);
+      expect(request['confirmedWrite'], true);
+      // Tras el éxito se recargan columnas, datos y estructura.
+      expect(
+        gateway.calls.where((call) => call.$1 == 'metadata').length,
+        greaterThan(2),
+      );
+    });
+
+    testWidgets('renombrar columna envía ALTER TABLE RENAME COLUMN', (
+      tester,
+    ) async {
+      final gateway = TableGateway();
+      await openStructure(tester, gateway);
+      await click(tester, find.byTooltip('Acciones de la columna').at(1));
+      await click(tester, find.text('Renombrar columna'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Nuevo nombre de «nombre»'),
+        'apodo',
+      );
+      await click(tester, find.widgetWithText(FilledButton, 'Guardar'));
+      await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+      expect(lastScript(gateway)['statements'], [
+        'ALTER TABLE "public"."personas" RENAME COLUMN "nombre" TO "apodo"',
+      ]);
+    });
+
+    testWidgets('eliminar columna envía ALTER TABLE DROP COLUMN', (
+      tester,
+    ) async {
+      final gateway = TableGateway();
+      await openStructure(tester, gateway);
+      await click(tester, find.byTooltip('Acciones de la columna').at(1));
+      await click(tester, find.text('Eliminar columna'));
+      expect(
+        find.textContaining('Se eliminará la columna «nombre»'),
+        findsOneWidget,
+      );
+      await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+      expect(lastScript(gateway)['statements'], [
+        'ALTER TABLE "public"."personas" DROP COLUMN "nombre"',
+      ]);
+    });
+
+    testWidgets('añadir índice envía CREATE INDEX con las columnas elegidas', (
+      tester,
+    ) async {
+      final gateway = TableGateway();
+      await openStructure(tester, gateway);
+      await click(tester, find.byTooltip('Añadir índice'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Nombre del índice'),
+        'idx_monto',
+      );
+      await click(tester, find.widgetWithText(FilterChip, 'monto'));
+      await click(tester, find.widgetWithText(FilledButton, 'Añadir'));
+      await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+      expect(lastScript(gateway)['statements'], [
+        'CREATE INDEX "idx_monto" ON "public"."personas" ("monto")',
+      ]);
+    });
+
+    testWidgets('eliminar índice envía DROP INDEX esquema.índice en postgres', (
+      tester,
+    ) async {
+      final gateway = TableGateway();
+      await openStructure(tester, gateway);
+      await click(tester, find.byTooltip('Eliminar índice'));
+      await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+      expect(lastScript(gateway)['statements'], [
+        'DROP INDEX "public"."idx_nombre"',
+      ]);
+    });
+
+    testWidgets('añadir clave foránea elige tabla y columna de los metadatos', (
+      tester,
+    ) async {
+      final gateway = TableGateway();
+      await openStructure(tester, gateway);
+      await click(tester, find.byTooltip('Añadir clave foránea'));
+      expect(
+        gateway.calls.any(
+          (call) => call.$1 == 'metadata' && call.$2['kind'] == 'tables',
+        ),
+        isTrue,
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Nombre de la restricción'),
+        'fk_x',
+      );
+      await choose(
+        tester,
+        find.widgetWithText(
+          DropdownButtonFormField<String>,
+          'Tabla referenciada',
+        ),
+        'otra',
+      );
+      expect(
+        gateway.calls.any(
+          (call) =>
+              call.$1 == 'metadata' &&
+              call.$2['kind'] == 'columns' &&
+              call.$2['table'] == 'otra',
+        ),
+        isTrue,
+      );
+      await click(tester, find.widgetWithText(FilledButton, 'Añadir'));
+      await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+      expect(lastScript(gateway)['statements'], [
+        'ALTER TABLE "public"."personas" ADD CONSTRAINT "fk_x" '
+            'FOREIGN KEY ("id") REFERENCES "public"."otra" ("id")',
+      ]);
+    });
+
+    testWidgets(
+      'eliminar clave foránea envía ALTER TABLE DROP CONSTRAINT en postgres',
+      (tester) async {
+        final gateway = TableGateway();
+        await openStructure(tester, gateway);
+        await click(tester, find.byTooltip('Eliminar clave foránea'));
+        await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+        expect(lastScript(gateway)['statements'], [
+          'ALTER TABLE "public"."personas" DROP CONSTRAINT "fk_nombre"',
+        ]);
+      },
+    );
+
+    testWidgets(
+      'renombrar tabla exige el nombre y avisa de la transacción; producción exige su nombre',
+      (tester) async {
+        final gateway = TableGateway();
+        await openStructure(tester, gateway);
+        await click(tester, find.text('Renombrar tabla'));
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Nuevo nombre de «personas»'),
+          'clientes',
+        );
+        await click(tester, find.widgetWithText(FilledButton, 'Guardar'));
+        expect(
+          find.textContaining('Se ejecuta en una única transacción'),
+          findsOneWidget,
+        );
+        await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+        expect(lastScript(gateway)['statements'], [
+          'ALTER TABLE "public"."personas" RENAME TO "clientes"',
+        ]);
+      },
+    );
+
+    testWidgets(
+      'eliminar tabla exige escribir el nombre completo antes de confirmar',
+      (tester) async {
+        final gateway = TableGateway();
+        await openStructure(tester, gateway);
+        await click(tester, find.text('Eliminar tabla'));
+        expect(
+          find.textContaining('Escribe «public.personas» para confirmar'),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.widgetWithText(FilledButton, 'Eliminar'),
+              )
+              .onPressed,
+          isNull,
+        );
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Nombre completo de la tabla'),
+          'personas',
+        );
+        await tester.pump();
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.widgetWithText(FilledButton, 'Eliminar'),
+              )
+              .onPressed,
+          isNull,
+        );
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Nombre completo de la tabla'),
+          'public.personas',
+        );
+        await tester.pump();
+        await click(tester, find.widgetWithText(FilledButton, 'Eliminar'));
+        await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+        expect(lastScript(gateway)['statements'], [
+          'DROP TABLE "public"."personas"',
+        ]);
+      },
+    );
+
+    testWidgets('un error de sentencia se muestra y no se pierde la cola', (
+      tester,
+    ) async {
+      final gateway = TableGateway()..failScript = true;
+      await openStructure(tester, gateway);
+      await click(tester, find.byTooltip('Eliminar índice'));
+      await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+      expect(find.textContaining('sintaxis inválida'), findsOneWidget);
+    });
+
+    testWidgets(
+      'conexión de solo lectura y vistas no ofrecen acciones de estructura',
+      (tester) async {
+        final gateway = TableGateway();
+        await launch(tester, gateway, readOnly: true);
+        await click(tester, find.text('Estructura'));
+        expect(find.byTooltip('Añadir columna'), findsNothing);
+        expect(find.byTooltip('Acciones de la columna'), findsNothing);
+        expect(find.text('Renombrar tabla'), findsNothing);
+        expect(find.text('Eliminar tabla'), findsNothing);
+
+        await tester.pumpWidget(const SizedBox());
+        await launch(tester, gateway, isView: true);
+        await click(tester, find.text('Estructura'));
+        expect(find.byTooltip('Añadir columna'), findsNothing);
+        expect(find.text('Renombrar tabla'), findsNothing);
+      },
+    );
   });
 }

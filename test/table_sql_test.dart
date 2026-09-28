@@ -333,6 +333,75 @@ void main() {
     });
   });
 
+  group('buildTableExportQuery', () {
+    final columns = [
+      {'name': 'id', 'is_primary_key': true},
+      {'name': 'nombre', 'is_primary_key': false, 'data_type': 'text'},
+    ];
+
+    test('sin filtros ni orden: solo SELECT y ORDER BY por PK, sin LIMIT', () {
+      final query = buildTableExportQuery(
+        type: 'postgres',
+        schema: 'public',
+        table: 'personas',
+        columns: columns,
+      );
+      expect(query.sql, 'SELECT * FROM "public"."personas" ORDER BY "id";');
+      expect(query.sql, isNot(contains('LIMIT')));
+      expect(query.sql, isNot(contains('OFFSET')));
+      expect(query.parameters, isEmpty);
+    });
+
+    test('mismos filtros y orden que la página, sin paginar', () {
+      final query = buildTableExportQuery(
+        type: 'mysql',
+        schema: '',
+        table: 'clientes',
+        columns: [
+          {'name': 'id', 'is_primary_key': true},
+          {'name': 'saldo', 'data_type': 'decimal', 'is_primary_key': false},
+          {'name': 'nota', 'data_type': 'text', 'is_primary_key': false},
+        ],
+        filters: const [
+          ColumnFilter(column: 'saldo', operator: 'gt', value: '100'),
+        ],
+        sortColumn: 'nota',
+        sortDirection: 'desc',
+      );
+      expect(
+        query.sql,
+        'SELECT * FROM `clientes` WHERE `saldo` > ? ORDER BY `nota` DESC, `id`;',
+      );
+      expect(query.parameters, ['100']);
+      expect(query.sql, isNot(contains('LIMIT')));
+    });
+
+    test('sqlserver tampoco pagina: sin TOP/OFFSET', () {
+      final query = buildTableExportQuery(
+        type: 'sqlserver',
+        schema: 'dbo',
+        table: 't',
+        columns: const [],
+      );
+      expect(query.sql, 'SELECT * FROM [dbo].[t];');
+    });
+
+    test('filtro con columna desconocida se rechaza', () {
+      expect(
+        () => buildTableExportQuery(
+          type: 'postgres',
+          schema: '',
+          table: 't',
+          columns: columns,
+          filters: const [
+            ColumnFilter(column: 'inexistente', operator: 'eq', value: '1'),
+          ],
+        ),
+        throwsA(isA<DatabaseException>()),
+      );
+    });
+  });
+
   group('changeSqlPreview y changeSummary', () {
     test('insert con valores genera columnas y parámetros aparte', () {
       final preview = changeSqlPreview(

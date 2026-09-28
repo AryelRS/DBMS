@@ -259,6 +259,58 @@ String escapeLikeValue(String value) =>
   return (sql: 'SELECT * FROM $name$where$order$page;', parameters: parameters);
 }
 
+/// Igual que [buildTableQuery] (mismos filtros y orden), pero sin
+/// `LIMIT`/`OFFSET`: para «Exportar todo», que vuelve a ejecutar la consulta
+/// completa en modo lectura.
+({String sql, List<dynamic> parameters}) buildTableExportQuery({
+  required String type,
+  required String schema,
+  required String table,
+  required List<Json> columns,
+  List<ColumnFilter> filters = const [],
+  String? sortColumn,
+  String sortDirection = 'none',
+}) {
+  final name = qualifiedTableName(type, schema, table);
+  final parameters = <dynamic>[];
+  final whereParts = <String>[];
+  for (final filter in filters) {
+    final column = columns.firstWhere(
+      (candidate) => candidate['name'] == filter.column,
+      orElse: () =>
+          throw const DatabaseException('Columna de filtro no reconocida.'),
+    );
+    final clause = buildFilterClause(
+      filter: filter,
+      type: type,
+      column: column,
+    );
+    whereParts.add(clause.sql);
+    parameters.addAll(clause.parameters);
+  }
+  final where = whereParts.isEmpty ? '' : ' WHERE ${whereParts.join(' AND ')}';
+  final keyNames = columns
+      .where((column) => column['is_primary_key'] == true)
+      .map((column) => column['name'] as String)
+      .toList();
+  final orderParts = <String>[];
+  if (sortColumn != null && sortDirection != 'none') {
+    final direction = sortDirection == 'desc' ? ' DESC' : ' ASC';
+    orderParts.add('${quoteTableIdentifier(sortColumn, type)}$direction');
+    orderParts.addAll(
+      keyNames
+          .where((key) => key != sortColumn)
+          .map((key) => quoteTableIdentifier(key, type)),
+    );
+  } else if (keyNames.isNotEmpty) {
+    orderParts.addAll(keyNames.map((key) => quoteTableIdentifier(key, type)));
+  }
+  final order = orderParts.isNotEmpty
+      ? ' ORDER BY ${orderParts.join(', ')}'
+      : '';
+  return (sql: 'SELECT * FROM $name$where$order;', parameters: parameters);
+}
+
 /// SQL de plantilla para abrir la tabla en la consola (sin parámetros).
 String openTableConsoleSql(String type, String schema, String table) {
   final name = qualifiedTableName(type, schema, table);

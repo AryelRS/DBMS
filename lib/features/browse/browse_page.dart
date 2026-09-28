@@ -4,6 +4,8 @@ import '../../core/workspace.dart';
 import '../../core/widgets.dart';
 import 'nosql/nosql_actions_page.dart';
 import 'relational/table_data_page.dart';
+import 'relational/table_ddl.dart';
+import 'relational/table_designer_page.dart';
 import 'relational/table_sql.dart';
 import 'relational/diagnostics_page.dart';
 
@@ -184,7 +186,7 @@ class _BrowsePageState extends State<BrowsePage> {
         await load();
       } else if (level == 'tables') {
         final tableType = entry is Map ? '${entry['table_type'] ?? ''}' : '';
-        await Navigator.of(context).push(
+        final changed = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
             builder: (_) => TablePage(
               workspace: widget.workspace,
@@ -196,6 +198,11 @@ class _BrowsePageState extends State<BrowsePage> {
             ),
           ),
         );
+        if (mounted &&
+            changed == true &&
+            widget.workspace.selectedId == connection['id']) {
+          await load();
+        }
       }
     } else if (type == 'mongodb') {
       if (level == 'databases') {
@@ -234,6 +241,26 @@ class _BrowsePageState extends State<BrowsePage> {
       }
     } else {
       await editNoSql(entry);
+    }
+  }
+
+  Future<void> newTable() async {
+    final connection = widget.workspace.selected;
+    if (connection == null) return;
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => TableDesignerPage(
+          workspace: widget.workspace,
+          connection: Map<String, dynamic>.from(connection),
+          database: database,
+          schema: schema,
+        ),
+      ),
+    );
+    if (mounted &&
+        changed == true &&
+        widget.workspace.selectedId == connection['id']) {
+      await load();
     }
   }
 
@@ -353,6 +380,15 @@ class _BrowsePageState extends State<BrowsePage> {
                             ),
                       icon: const Icon(Icons.monitor_heart_outlined),
                       label: const Text('Diagnósticos'),
+                    ),
+                  if (isRelational(connection) &&
+                      level == 'tables' &&
+                      connection['readOnly'] != true &&
+                      supportsTableDesigner(type))
+                    FilledButton.icon(
+                      onPressed: busy ? null : newTable,
+                      icon: const Icon(Icons.add),
+                      label: const Text('Nueva tabla'),
                     ),
                   if (!isRelational(connection) &&
                       connection['readOnly'] != true &&

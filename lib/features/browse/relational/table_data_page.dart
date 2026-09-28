@@ -5,6 +5,7 @@ import '../../../core/database_gateway.dart';
 import '../../../core/workspace.dart';
 import '../../../core/widgets.dart';
 import '../../../core/cell_value.dart';
+import '../../../core/full_export.dart';
 import '../../query/result_export.dart';
 import 'table_sql.dart';
 import 'table_structure_tab.dart';
@@ -102,6 +103,22 @@ class _TablePageState extends State<TablePage>
   Future<void> copyName() async {
     await Clipboard.setData(ClipboardData(text: widget.table));
     if (mounted) showMessage(context, 'Nombre copiado.');
+  }
+
+  /// Tras una operación de estructura que cambia columnas (añadir, renombrar
+  /// o eliminar una), vuelve a cargar metadatos y la primera página de datos:
+  /// ambas pestañas comparten la lista de columnas de este estado.
+  Future<void> reloadAfterStructureChange() async {
+    await loadColumns();
+    if (!mounted) return;
+    final data = dataKey.currentState;
+    if (data != null) await data.load(0);
+  }
+
+  /// La tabla dejó de existir con ese nombre (se renombró o se eliminó):
+  /// vuelve al explorador, que recarga el nivel de tablas.
+  void leaveAfterTableGone() {
+    if (mounted) Navigator.pop(context, true);
   }
 
   Future<void> leave() async {
@@ -232,6 +249,9 @@ class _TablePageState extends State<TablePage>
                         schema: widget.schema,
                         table: widget.table,
                         columns: columns,
+                        isView: widget.isView,
+                        onColumnsChanged: reloadAfterStructureChange,
+                        onTableGone: leaveAfterTableGone,
                       ),
                     ],
                   ),
@@ -615,6 +635,30 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
     }
   }
 
+  Future<void> exportAll() async {
+    final query = buildTableExportQuery(
+      type: widget.connection['dbType'] as String,
+      schema: widget.schema,
+      table: widget.table,
+      columns: widget.columns,
+      filters: filters,
+      sortColumn: sortColumn,
+      sortDirection: sortDirection,
+    );
+    await showFullExportDialog(
+      context,
+      gateway: widget.workspace.gateway,
+      request: {
+        'connectionId': widget.connection['id'],
+        'database': widget.database,
+        'schema': widget.schema,
+        'sql': query.sql,
+        'parameters': query.parameters,
+      },
+      baseName: widget.table,
+    );
+  }
+
   Future<void> review() async {
     if (busy || !widget.editable || changes.isEmpty) return;
     final proceed = await showDialog<bool>(
@@ -935,9 +979,10 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
               child: const Text('Siguiente'),
             ),
             PopupMenuButton<String>(
-              tooltip: 'Exportar la página visible',
-              enabled: rows.isNotEmpty,
-              onSelected: exportPage,
+              tooltip: 'Exportar resultados',
+              enabled: rows.isNotEmpty && !busy,
+              onSelected: (value) =>
+                  value == 'all' ? exportAll() : exportPage(value),
               itemBuilder: (_) => const [
                 PopupMenuItem(
                   value: 'save-csv',
@@ -955,6 +1000,8 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
                   value: 'share-json',
                   child: Text('Compartir página JSON'),
                 ),
+                PopupMenuDivider(),
+                PopupMenuItem(value: 'all', child: Text('Exportar todo…')),
               ],
               child: const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
