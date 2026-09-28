@@ -2,6 +2,16 @@
 
 Versiones de DBMS según [versionado semántico](https://semver.org/lang/es/). Se genera con `scripts/version.py crear` a partir de los commits; el número entre paréntesis es el `versionCode` de Android.
 
+## [0.2.1] - 2026-09-28 (3)
+
+### Correcciones
+
+- exigir las columnas obligatorias al insertar y explicar restricciones (`6771cd6`)
+
+### Documentación
+
+- registrar la corrección de inserción con columnas obligatorias (`8fc190c`)
+
 ## [0.2.0] - 2026-09-28 (2)
 
 ### Novedades
