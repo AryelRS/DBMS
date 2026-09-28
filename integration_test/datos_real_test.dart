@@ -11,6 +11,7 @@ import 'dart:typed_data';
 
 import 'package:dbms/app.dart';
 import 'package:dbms/core/database_gateway.dart';
+import 'package:dbms/features/browse/relational/table_ddl.dart';
 import 'package:dbms/features/browse/relational/table_sql.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -147,10 +148,11 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
 Future<void> _tap(WidgetTester tester, Finder finder) async {
   await _reveal(tester, finder);
   // ensureVisible también desplaza el TabBarView en horizontal: solo se usa
-  // si el objetivo está fuera de la pantalla.
-  final view =
-      Offset.zero & (tester.view.physicalSize / tester.view.devicePixelRatio);
-  if (!view.contains(tester.getCenter(finder.first))) {
+  // si el toque no llegaría al objetivo (fuera de pantalla o tapado por la
+  // barra de navegación).
+  final target = tester.renderObject(finder.first);
+  final hit = tester.hitTestOnBinding(tester.getCenter(finder.first));
+  if (!hit.path.any((entry) => entry.target == target)) {
     await tester.ensureVisible(finder.first);
   }
   await tester.pump(const Duration(milliseconds: 300));
@@ -218,8 +220,20 @@ String _zipEntry(List<int> zip, String name) {
   throw StateError('Sin entrada $name en el ZIP');
 }
 
+/// Fija la orientación y espera a que el sistema gire la actividad.
+Future<void> _orientation(WidgetTester tester, DeviceOrientation value) async {
+  await SystemChrome.setPreferredOrientations([value]);
+  await Future<void>.delayed(const Duration(seconds: 2));
+  await _settle(tester);
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  // Resultados reproducibles aunque el teléfono esté de lado: vertical,
+  // salvo donde una prueba comprueba la horizontal a propósito.
+  setUpAll(
+    () => SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]),
+  );
 
   for (final motor in _engines.keys) {
     testWidgets(
@@ -320,6 +334,41 @@ void main() {
             limit: 3,
           );
           expect(sorted.map(idOf), [55, 54, 53]);
+          // «Exportar todo» de la tabla: mismos filtros y orden, sin página.
+          final full = buildTableExportQuery(
+            type: type,
+            schema: schema,
+            table: 'clientes',
+            columns: columns,
+            filters: const [
+              ColumnFilter(column: 'saldo', operator: 'gt', value: '600'),
+            ],
+            sortColumn: 'saldo',
+            sortDirection: 'desc',
+          );
+          final exported = jsonMap(
+            await gateway.call('exportQuery', {
+              'connectionId': id,
+              'database': 'dbms_datos',
+              'schema': schema,
+              'sql': full.sql,
+              'parameters': full.parameters,
+              'format': 'csv',
+              'executionId': _id(),
+              'maxRows': 1000000,
+            }),
+          );
+          expect(exported['rows'], 3);
+          final exportFile = File('$_exportDir/${exported['exportId']}');
+          final exportLines = utf8
+              .decode(exportFile.readAsBytesSync().sublist(3))
+              .split('\r\n');
+          expect(exportLines[1], startsWith('"60",'));
+          expect(exportLines[3], startsWith('"58",'));
+          await const MethodChannel('dev.aryel.dbms/files').invokeMethod<void>(
+            'discardExport',
+            {'exportId': exported['exportId']},
+          );
           final named = buildTableQuery(
             type: type,
             schema: schema,
@@ -465,6 +514,464 @@ void main() {
           }
         } finally {
           await _script(gateway, id, ['DROP TABLE IF EXISTS $table']);
+          await gateway.call('deleteConnection', {'id': id});
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 4)),
+    );
+  }
+
+  for (final motor in ['pg', 'mysql']) {
+    testWidgets(
+      'UI $motor: autocompletado de tablas y columnas por alias',
+      (tester) async {
+        if (_config[motor] == null) {
+          return markTestSkipped('Sin bases de prueba');
+        }
+        final gateway = NativeDatabaseGateway();
+        final name = 'Autocompletar $motor';
+        final id = await _save(gateway, _connection(motor, name: name));
+        Finder chip(String label) => find.byWidgetPredicate(
+          (widget) =>
+              widget is ActionChip &&
+              widget.label is Text &&
+              ((widget.label as Text).data == label ||
+                  ((widget.label as Text).data ?? '').startsWith('$label · ')),
+        );
+        try {
+          await tester.pumpWidget(DbmsApp(gateway: gateway));
+          if (motor == 'mysql') {
+            // Horizontal con el teclado abierto: riel lateral y barra de
+            // sugerencias deben seguir accesibles.
+            await _orientation(tester, DeviceOrientation.landscapeLeft);
+          }
+          await _settle(tester);
+          _log('AUTOCOMPLETAR | $motor | vista ${tester.view.physicalSize}');
+          final card = find.ancestor(
+            of: find.text(name),
+            matching: find.byType(Card),
+          );
+          await _tap(
+            tester,
+            find.descendant(of: card, matching: find.text('Explorar')),
+          );
+          await _settle(tester);
+          await _tap(tester, find.text('Consultas'));
+          await _settle(tester);
+          if (motor == 'pg') {
+            await tester.enterText(
+              find.widgetWithText(TextField, 'Esquema (opcional)'),
+              'ventas',
+            );
+            await _settle(tester);
+          }
+          final editor = find.widgetWithText(TextField, 'Consulta SQL');
+          await tester.enterText(editor, 'SELECT * FROM cli');
+          await tester.pump(const Duration(milliseconds: 500));
+          await _waitFor(tester, chip('clientes'));
+          await tester.tap(chip('clientes').first);
+          await tester.pump(const Duration(milliseconds: 300));
+          final controller = tester.widget<TextField>(editor).controller!;
+          expect(controller.text, 'SELECT * FROM clientes');
+          _log('AUTOCOMPLETAR | $motor | tabla: ${controller.text}');
+
+          await tester.enterText(editor, 'SELECT c.no FROM clientes c');
+          // Cursor tras «c.no», como si se estuviera escribiendo ahí.
+          controller.selection = const TextSelection.collapsed(offset: 11);
+          await tester.pump(const Duration(milliseconds: 500));
+          await _waitFor(tester, chip('nota'));
+          expect(chip('nombre'), findsWidgets);
+          await tester.tap(chip('nota').first);
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(controller.text, 'SELECT c.nota FROM clientes c');
+          _log(
+            'AUTOCOMPLETAR | $motor | columna por alias: ${controller.text}',
+          );
+        } finally {
+          if (motor == 'mysql') {
+            await _orientation(tester, DeviceOrientation.portraitUp);
+          }
+          await gateway.call('deleteConnection', {'id': id});
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
+  for (final motor in _engines.keys) {
+    testWidgets(
+      '$motor: diseñador de tablas con CREATE y ALTER reales',
+      (tester) async {
+        if (_config[motor] == null) {
+          return markTestSkipped('Sin bases de prueba');
+        }
+        final gateway = NativeDatabaseGateway();
+        final id = await _save(gateway, _connection(motor));
+        final type = _engines[motor]!;
+        final schema = motor == 'pg' ? 'ventas' : '';
+        const table = 'Diseño Prueba';
+        const renamed = 'diseño_renombrada';
+        Future<List<Json>> meta(String kind, [String name = '']) async =>
+            jsonList(
+              await gateway.call('metadata', {
+                'connectionId': id,
+                'kind': kind,
+                'database': 'dbms_datos',
+                'schema': schema,
+                'table': name,
+                'filter': '',
+                'limit': 200,
+                'offset': 0,
+              }),
+            );
+        Future<Set<String>> names(String kind, [String name = '']) async => {
+          for (final item in await meta(kind, name)) '${item['name']}',
+        };
+        // Igual que la pestaña «Estructura»: transacción solo en PostgreSQL.
+        Future<void> run(String label, List<String> statements) async {
+          final result = await _script(
+            gateway,
+            id,
+            statements,
+            transaction: motor == 'pg',
+          );
+          _log('DDL $label | $motor | ${statements.join(' ; ')}');
+          expect(result['failedIndex'], -1, reason: jsonEncode(result));
+        }
+
+        final dropBoth = [
+          buildDropTableStatement(type: type, schema: schema, table: table),
+          buildDropTableStatement(type: type, schema: schema, table: renamed),
+        ].map((sql) => sql.replaceFirst('DROP TABLE', 'DROP TABLE IF EXISTS'));
+        try {
+          await _script(gateway, id, dropBoth.toList());
+          final draft = newTableDraft(schema, type)
+            ..name = table
+            ..comment = "Tabla del diseñador con ' comilla";
+          draft.columns.addAll([
+            ColumnDraft(dataType: 'VARCHAR')
+              ..name = 'Nombre Completo'
+              ..length = '80'
+              ..nullable = false
+              ..defaultMode = 'literal'
+              ..defaultValue = r"O'Brien \ camino",
+            ColumnDraft(dataType: motor == 'pg' ? 'NUMERIC' : 'DECIMAL')
+              ..name = 'importe'
+              ..length = '10'
+              ..scale = '2'
+              ..defaultMode = 'literal'
+              ..defaultLiteralType = 'number'
+              ..defaultValue = '12.50',
+            ColumnDraft(dataType: 'BOOLEAN')
+              ..name = 'activo'
+              ..nullable = false
+              ..defaultMode = 'literal'
+              ..defaultLiteralType = 'boolean'
+              ..defaultValue = 'true',
+            ColumnDraft(dataType: 'TEXT')
+              ..name = 'nota'
+              ..defaultMode = 'literal'
+              ..defaultValue = 'sin nota',
+            ColumnDraft(dataType: 'VARCHAR')
+              ..name = 'email'
+              ..length = '120'
+              ..unique = true
+              ..comment = 'Correo único',
+            ColumnDraft(dataType: 'BIGINT')..name = 'cliente_id',
+          ]);
+          draft.indexes.add(
+            IndexDraft()
+              ..name = 'idx_diseño_importe'
+              ..columns.addAll(['importe', 'activo']),
+          );
+          draft.foreignKeys.add(
+            ForeignKeyDraft()
+              ..name = 'fk_diseño_cliente'
+              ..column = 'cliente_id'
+              ..referenceSchema = schema
+              ..referenceTable = 'clientes'
+              ..referenceColumn = 'id'
+              ..onDelete = 'SET NULL',
+          );
+          expect(validateCreateTableDraft(draft, type), isEmpty);
+          await run('crear', buildCreateTableStatements(draft, type));
+
+          final target = qualifiedTableName(type, schema, table);
+          await run('insertar', [
+            'INSERT INTO $target (${quoteTableIdentifier('cliente_id', type)}) VALUES (1)',
+          ]);
+          final row = await _query(gateway, id, 'SELECT * FROM $target');
+          _log('DDL fila por defecto | $motor | ${row['rows']}');
+          final values = (row['rows'] as List).single as List;
+          expect(values[0], 1);
+          expect(values[1], r"O'Brien \ camino");
+          expect(num.parse('${values[2]}'), 12.5);
+          expect(values[3], anyOf(true, 1));
+          expect(values[4], 'sin nota');
+          expect(values[5], isNull);
+
+          final columns = {
+            for (final column in await meta('columns', table))
+              '${column['name']}': column,
+          };
+          _log('DDL columnas | $motor | ${columns.values.toList()}');
+          expect(columns.keys, [
+            'id',
+            'Nombre Completo',
+            'importe',
+            'activo',
+            'nota',
+            'email',
+            'cliente_id',
+          ]);
+          expect(columns['id']!['is_primary_key'], isTrue);
+          expect(columns['id']!['extra'], 'YES');
+          expect(columns['Nombre Completo']!['is_nullable'], isFalse);
+          expect(columns['email']!['comment'], 'Correo único');
+          final indexes = await meta('indexes', table);
+          _log('DDL índices | $motor | $indexes');
+          expect(
+            indexes.any(
+              (index) =>
+                  index['name'] == 'idx_diseño_importe' &&
+                  (index['columns'] as List).join(',') == 'importe,activo',
+            ),
+            isTrue,
+          );
+          expect(
+            indexes.any(
+              (index) =>
+                  index['is_unique'] == true &&
+                  (index['columns'] as List).join(',') == 'email',
+            ),
+            isTrue,
+          );
+          final keys = await meta('foreign-keys', table);
+          _log('DDL claves | $motor | $keys');
+          expect(keys.single['name'], 'fk_diseño_cliente');
+          expect(keys.single['ref_table'], 'clientes');
+
+          // Pestaña «Estructura»: cada operación sobre la tabla existente.
+          await run(
+            'añadir columna',
+            buildAddColumnStatements(
+              type: type,
+              schema: schema,
+              table: table,
+              column: ColumnDraft(dataType: 'TIMESTAMP')
+                ..name = 'creado'
+                ..defaultMode = 'expression'
+                ..defaultValue = 'CURRENT_TIMESTAMP'
+                ..comment = 'Alta de la fila',
+            ),
+          );
+          await run('renombrar columna', [
+            buildRenameColumnStatement(
+              type: type,
+              schema: schema,
+              table: table,
+              oldName: 'nota',
+              newName: 'observación',
+            ),
+          ]);
+          var current = await names('columns', table);
+          expect(current, containsAll(['creado', 'observación']));
+          expect(current, isNot(contains('nota')));
+          await run('eliminar columna', [
+            buildDropColumnStatement(
+              type: type,
+              schema: schema,
+              table: table,
+              column: 'observación',
+            ),
+          ]);
+          expect(await names('columns', table), isNot(contains('observación')));
+
+          await run('añadir índice', [
+            buildAddIndexStatement(
+              type: type,
+              schema: schema,
+              table: table,
+              index: IndexDraft()
+                ..name = 'idx_diseño_nombre'
+                ..unique = true
+                ..columns.add('Nombre Completo'),
+            ),
+          ]);
+          expect(await names('indexes', table), contains('idx_diseño_nombre'));
+          await run('eliminar índice', [
+            buildDropIndexStatement(
+              type: type,
+              schema: schema,
+              table: table,
+              index: 'idx_diseño_nombre',
+            ),
+          ]);
+          expect(
+            await names('indexes', table),
+            isNot(contains('idx_diseño_nombre')),
+          );
+
+          await run('eliminar clave foránea', [
+            buildDropForeignKeyStatement(
+              type: type,
+              schema: schema,
+              table: table,
+              foreignKey: 'fk_diseño_cliente',
+            ),
+          ]);
+          expect(await meta('foreign-keys', table), isEmpty);
+          await run('añadir clave foránea', [
+            buildAddForeignKeyStatement(
+              type: type,
+              schema: schema,
+              table: table,
+              foreignKey: ForeignKeyDraft()
+                ..name = 'fk_diseño_cliente2'
+                ..column = 'cliente_id'
+                ..referenceSchema = schema
+                ..referenceTable = 'clientes'
+                ..referenceColumn = 'id',
+            ),
+          ]);
+          expect(
+            (await meta('foreign-keys', table)).single['name'],
+            'fk_diseño_cliente2',
+          );
+
+          await run('renombrar tabla', [
+            buildRenameTableStatement(
+              type: type,
+              schema: schema,
+              table: table,
+              newName: renamed,
+            ),
+          ]);
+          current = await names('tables');
+          expect(current, contains(renamed));
+          expect(current, isNot(contains(table)));
+
+          // DDL también se rechaza en Android con la protección de lectura.
+          try {
+            await _script(gateway, id, [
+              buildDropTableStatement(
+                type: type,
+                schema: schema,
+                table: renamed,
+              ),
+            ], readOnly: true);
+            fail('Debía rechazar DDL en modo lectura');
+          } on DatabaseException catch (error) {
+            _log('RECHAZO DDL lectura | $motor | ${error.message}');
+          }
+          await run('eliminar tabla', [
+            buildDropTableStatement(type: type, schema: schema, table: renamed),
+          ]);
+          expect(await names('tables'), isNot(contains(renamed)));
+        } finally {
+          await _script(gateway, id, dropBoth.toList());
+          await gateway.call('deleteConnection', {'id': id});
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 4)),
+    );
+  }
+
+  for (final motor in ['pg', 'mysql']) {
+    testWidgets(
+      'UI $motor: nueva tabla desde el diseñador visual',
+      (tester) async {
+        if (_config[motor] == null) {
+          return markTestSkipped('Sin bases de prueba');
+        }
+        final gateway = NativeDatabaseGateway();
+        final name = 'Diseñador $motor';
+        final id = await _save(gateway, _connection(motor, name: name));
+        final type = _engines[motor]!;
+        final schema = motor == 'pg' ? 'ventas' : '';
+        const table = 'desde_ui';
+        final drop = buildDropTableStatement(
+          type: type,
+          schema: schema,
+          table: table,
+        ).replaceFirst('DROP TABLE', 'DROP TABLE IF EXISTS');
+        try {
+          await _script(gateway, id, [drop]);
+          await tester.pumpWidget(DbmsApp(gateway: gateway));
+          await _settle(tester);
+          final card = find.ancestor(
+            of: find.text(name),
+            matching: find.byType(Card),
+          );
+          await _tap(
+            tester,
+            find.descendant(of: card, matching: find.text('Explorar')),
+          );
+          await _settle(tester);
+          await _tap(tester, find.widgetWithText(FilledButton, 'Cargar datos'));
+          await _tap(tester, find.widgetWithText(ListTile, 'dbms_datos'));
+          if (motor == 'pg') {
+            await _tap(tester, find.widgetWithText(ListTile, 'ventas'));
+          }
+          await _tap(tester, find.widgetWithText(FilledButton, 'Nueva tabla'));
+          await _settle(tester);
+          await tester.enterText(
+            find.widgetWithText(TextFormField, 'Nombre de la tabla'),
+            table,
+          );
+          await _settle(tester);
+          await tester.tap(
+            find.widgetWithText(OutlinedButton, 'Añadir columna'),
+          );
+          await _settle(tester);
+          // La tarjeta nueva queda debajo de «id»: se desplaza la lista.
+          await tester.drag(find.byType(ListView).first, const Offset(0, -500));
+          await _settle(tester);
+          // La última tarjeta es la columna recién añadida.
+          await tester.enterText(
+            find.widgetWithText(TextFormField, 'Nombre').last,
+            'cantidad',
+          );
+          await _settle(tester);
+          // La pestaña puede quedar fuera de la pantalla en la barra desplazable.
+          await _tap(tester, find.text('Vista previa SQL'));
+          await _settle(tester);
+          final preview = find.byWidgetPredicate(
+            (widget) =>
+                widget is SelectableText &&
+                (widget.data ?? '').startsWith('CREATE TABLE'),
+          );
+          await _waitFor(tester, preview);
+          final sql = tester.widget<SelectableText>(preview.first).data!;
+          _log('UI diseñador | $motor | $sql');
+          expect(sql, contains(qualifiedTableName(type, schema, table)));
+          expect(
+            sql,
+            contains('${quoteTableIdentifier('cantidad', type)} BIGINT'),
+          );
+          expect(find.text('Estructura válida.'), findsOneWidget);
+          await _tap(tester, find.widgetWithText(FilledButton, 'Crear tabla'));
+          await _settle(tester);
+          await _tap(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+          // Al crearla vuelve al explorador, que recarga la lista de tablas.
+          await _reveal(tester, find.widgetWithText(ListTile, table));
+          final columns = jsonList(
+            await gateway.call('metadata', {
+              'connectionId': id,
+              'kind': 'columns',
+              'database': 'dbms_datos',
+              'schema': schema,
+              'table': table,
+              'filter': '',
+              'limit': 100,
+              'offset': 0,
+            }),
+          );
+          expect(columns.map((column) => column['name']), ['id', 'cantidad']);
+          expect(columns.first['is_primary_key'], isTrue);
+          _log('UI diseñador | $motor | tabla creada: $columns');
+        } finally {
+          await _script(gateway, id, [drop]);
           await gateway.call('deleteConnection', {'id': id});
         }
       },
