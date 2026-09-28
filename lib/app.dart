@@ -126,20 +126,33 @@ class _DbmsAppState extends State<DbmsApp> {
             body: Row(
               children: [
                 if (wide) ...[
-                  NavigationRail(
-                    selectedIndex: destination,
-                    labelType: NavigationRailLabelType.all,
-                    onDestinationSelected: (value) =>
-                        setState(() => destination = value),
-                    destinations: destinations
-                        .map(
-                          (item) => NavigationRailDestination(
-                            icon: item.icon,
-                            selectedIcon: item.selectedIcon,
-                            label: Text(item.label),
+                  // En horizontal con el teclado abierto no caben los cuatro
+                  // destinos: el riel se desplaza en lugar de desbordar.
+                  LayoutBuilder(
+                    builder: (context, constraints) => SingleChildScrollView(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight,
+                        ),
+                        child: IntrinsicHeight(
+                          child: NavigationRail(
+                            selectedIndex: destination,
+                            labelType: NavigationRailLabelType.all,
+                            onDestinationSelected: (value) =>
+                                setState(() => destination = value),
+                            destinations: destinations
+                                .map(
+                                  (item) => NavigationRailDestination(
+                                    icon: item.icon,
+                                    selectedIcon: item.selectedIcon,
+                                    label: Text(item.label),
+                                  ),
+                                )
+                                .toList(),
                           ),
-                        )
-                        .toList(),
+                        ),
+                      ),
+                    ),
                   ),
                   const VerticalDivider(width: 1),
                 ],

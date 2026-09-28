@@ -227,6 +227,28 @@ void main() {
     expect(find.text('Apariencia'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('horizontal con teclado: el riel se desplaza sin desbordar', (
+    tester,
+  ) async {
+    await launch(tester, FakeGateway(), const Size(873, 392));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 220);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.dragUntilVisible(
+      find.text('Ajustes').last,
+      find.byType(NavigationRail),
+      const Offset(0, -60),
+    );
+    await tester.tap(find.text('Ajustes').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationRail>(find.byType(NavigationRail)).selectedIndex,
+      3,
+    );
+    expect(tester.takeException(), isNull);
+  });
   testWidgets(
     'guarda una conexión válida con teclado visible y TLS verificado',
     (tester) async {
