@@ -979,6 +979,34 @@ void main() {
     );
   }
 
+  testWidgets('precarga: las conexiones guardadas consultan su base', (
+    tester,
+  ) async {
+    final gateway = NativeDatabaseGateway();
+    final seeded = jsonList(
+      await gateway.call('listConnections'),
+    ).where((c) => '${c['name']}'.startsWith('Pruebas ')).toList();
+    if (seeded.isEmpty) return markTestSkipped('Sin conexiones precargadas');
+    for (final connection in seeded) {
+      // Usa la contraseña cifrada en Android; Flutter nunca la recibe.
+      final result = jsonMap(
+        await gateway.call('query', {
+          'connectionId': connection['id'],
+          'database': 'dbms_datos',
+          'schema': '',
+          'sql':
+              'SELECT COUNT(*) FROM ${connection['dbType'] == 'postgres' ? 'ventas.' : ''}clientes',
+          'readOnly': true,
+          'offset': 0,
+          'pageSize': 10,
+          'executionId': _id(),
+        }),
+      );
+      _log('PRECARGA | ${connection['name']} | ${result['rows']}');
+      expect(_count(result), greaterThanOrEqualTo(60));
+    }
+  });
+
   testWidgets('UI: Ajustes muestra la versión instalada', (tester) async {
     await tester.pumpWidget(DbmsApp(gateway: NativeDatabaseGateway()));
     await _settle(tester);

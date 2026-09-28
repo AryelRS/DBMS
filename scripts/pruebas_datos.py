@@ -273,7 +273,8 @@ def _preload(device: str, state: dict) -> None:
     # La app importa el archivo en su primer listado de conexiones, al arrancar.
     _adb(device, "shell", "am", "force-stop", APP)
     _push_private(device, SEED_FILE, seed)
-    since = _adb(device, "shell", "date", "+%m-%d %H:%M:%S.000").stdout.decode().strip()
+    # `adb shell` une los argumentos con espacios; `adb logcat` los escapa por su cuenta.
+    since = _adb(device, "shell", "date", "'+%m-%d %H:%M:%S.000'").stdout.decode().strip()
     _adb(device, "shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
     for _ in range(60):
         if _adb(device, "shell", "run-as", APP, "ls", SEED_FILE).returncode != 0:
@@ -302,6 +303,9 @@ def command_run(args) -> None:
     _reverse(args.device, state)
     if not _adb(args.device, "shell", "pm", "path", APP).stdout.strip():
         _install_debug_app(args.device)
+    # `flutter test` instala encima y conserva los datos: la prueba «precarga:»
+    # comprueba que las conexiones guardadas consultan su base.
+    _preload(args.device, state)
     _push_private(args.device, DEVICE_FILE, config)
     try:
         command = ["flutter", "test", "integration_test/datos_real_test.dart", "-d", args.device, *args.flutter]
