@@ -233,6 +233,31 @@ Ninguna de las dos contraseñas aparece en la salida de las pruebas ni en 128.09
 - Flutter: formato Dart, `flutter analyze` sin avisos y **248 pruebas**, entre ellas 41 de autocompletado, 7 de la consola con sugerencias, 30 del DDL, 9 del diseñador y la del riel en horizontal con teclado.
 - Esta fase no cambia código Android. Siguen vigentes los 111 JUnit de `38f4869` y la auditoría sin Google tras el parche ASM. El APK de depuración lo compila e instala la prueba de integración.
 
+## Conexiones precargadas y versionado (28 de septiembre)
+
+**Conexiones precargadas.** Tras `scripts/pruebas_datos.py ejecutar`, el teléfono queda con la app de depuración instalada, «Pruebas PostgreSQL» y «Pruebas MySQL» guardadas y `adb reverse` activo. No hace falta volver a registrarlas para probar a mano. `precargar -d <id>` repite solo ese paso, por ejemplo tras `iniciar`, que genera contraseñas nuevas; las conexiones se actualizan por nombre. Seguridad del mecanismo en `SEGURIDAD.md`.
+
+**Versionado.** `scripts/version.py` identifica y crea versiones; las reglas están en `TECNICA.md`, «Versionado».
+- La versión de `pubspec.yaml` era `0.1.0+1` desde el primer commit, sin etiquetas ni registro de cambios.
+- Las compilaciones de depuración llevan el commit en el `versionName`.
+- Ajustes muestra la versión real del paquete, antes «versión Flutter inicial».
+
+**Defecto encontrado**: el script filtraba logcat por hora con `adb shell date "+%m-%d %H:%M:%S"`, pero `adb shell` une los argumentos con espacios y partía el formato. `adb logcat`, en cambio, escapa sus argumentos por su cuenta.
+
+**Prueba real** (Redmi Note 9S, PostgreSQL 16.15 y MySQL 8.4.11): **21/21**; las 7 omitidas son de MariaDB.
+- La prueba «precarga:» consulta cada base con la conexión guardada, cuya contraseña está cifrada en Android: `COUNT(*)` = 60 en ambas.
+- Ajustes muestra `Versión 0.1.0-dev+67843bdd (1) · depuración`.
+- Tras la ronda, el catálogo muestra «2 configuradas» (captura de pantalla). Repetir `precargar` mantiene 2 conexiones y borra el archivo.
+- Ninguna contraseña aparece en la salida ni en 131.625 líneas de logcat.
+
+**Comprobaciones:**
+- Flutter: `flutter analyze` sin avisos y 251 pruebas (3 nuevas de la versión).
+- JUnit: 115 (4 nuevas del importador).
+- APK de depuración compilado con `versionName` `0.1.0-dev+<commit>`.
+- Auditoría de `debugRuntimeClasspath` y `releaseRuntimeClasspath` sin Firebase/GMS.
+
+Este equipo no tiene `rg` en el `PATH`, que exige `verificar_sin_google.sh`. Se usó un binario `rg` ya presente en el equipo, añadido al `PATH` solo para esa orden.
+
 ## Pendientes priorizados
 
 0. Seguridad (ver `SEGURIDAD.md`): excluir componentes Huawei/Pushwoosh exportados cuando no estén configurados (S4, S5); confirmar la huella SSH en el primer uso (S6); opción `FLAG_SECURE` (S10); AAD en la bóveda con migración (S11).
@@ -258,6 +283,7 @@ Al comenzar la sesión de conexión directa había cambios sin commit de una ses
 2. Consultar arquitectura y skill correspondiente. Elegir una capacidad pendiente verificable y asignar archivos sin solapamiento.
 3. Ejecutar comprobaciones para reproducir el estado; registrar versiones o bloqueos relevantes.
 4. Implementar, probar y actualizar resultados y siguiente acción. Mantener commits por unidad funcional.
+5. Al cerrar una entrega, `scripts/version.py actual` y, si procede, `crear` para registrar la versión.
 
 La configuración `.vscode/settings.json` fue añadida desde el entorno del usuario en el commit `56dbc28`. Se conserva sin modificarla. También se detectó `origin` apuntando a `https://github.com/AryelRS/DBMS.git`, con la referencia local `origin/main` en ese commit al retomar. El agente no creó ese remoto ni ejecutó `push`; el cierre de documentación se registra localmente.
 
@@ -289,6 +315,10 @@ Los commits locales conservan el detalle de cambios. Esta primera etapa deja una
 - `cac1855`: autocompletado SQL y exportación completa desde la consola.
 - `5b8a5e5`: diseñador visual de tablas y edición de estructura.
 - `3b7a3cd`: pruebas en el teléfono del autocompletado, el diseñador y la exportación de tablas.
+- `43dfbde`, `67843bd`: conexiones de prueba precargadas en la app de depuración, y su prueba.
+- `023f076`: versionado con `scripts/version.py` y versión instalada visible en Ajustes.
+
+Desde aquí, cada versión y sus cambios quedan en `CHANGELOG.md` y en las etiquetas `vX.Y.Z`.
 
 ## Artefacto comprobado al cierre
 

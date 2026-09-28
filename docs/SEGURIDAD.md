@@ -84,6 +84,15 @@ Controles comprobados sin hallazgos:
 
 `scripts/secretos_pruebas.py` cifra los destinos de prueba con AES-256-GCM y una clave aleatoria única del equipo guardada en el llavero de la sesión. Los entrega a la app por `adb run-as`, sin `--dart-define`, para que no queden compilados en el APK ni en `build/`. Detalle en [ESTADO.md](ESTADO.md#pruebas-en-dispositivo). No se guardan credenciales reales en el repositorio.
 
+**Conexiones precargadas.** `scripts/pruebas_datos.py` deja en la app de depuración las conexiones de sus bases desechables en Docker. Sus contraseñas son aleatorias y efímeras. El flujo:
+
+1. El script escribe `files/conexiones_precargadas.json` con `run-as` y `umask 077`, sin pasar por el disco del equipo.
+2. `DirectDebugSeed` lo importa en el primer listado de conexiones, solo si la app es depurable. El archivo se borra siempre al leerlo: también si no es válido o si la compilación no es depurable, y en ese caso ni siquiera se lee.
+3. Las contraseñas se guardan con la bóveda normal. Los errores de formato no citan el contenido y el registro `DBMS-Precarga` solo indica cuántas conexiones se importaron.
+4. Si la app no consume el archivo en 30 s, el script lo borra.
+
+Una app de publicación no es depurable: `run-as` no puede escribir en su almacenamiento y el importador no actúa.
+
 ## Cómo repetir la prueba
 
 ```bash

@@ -24,6 +24,8 @@ La protección de solo lectura se impone en Android, además de la UI. Las escri
 
 Realiza commits locales pequeños y coherentes, con mensajes en español, por ejemplo `feat: añadir catálogo de conexiones`. No crear remoto ni publicar sin solicitud. No mezclar refactorizaciones ajenas con una función.
 
+Los mensajes siguen el formato convencional (`feat`, `fix`, `docs`, `test`, `refactor`, `chore`; `!` si rompe compatibilidad): `scripts/version.py` calcula la versión a partir de ellos. La versión solo se cambia con `scripts/version.py crear`, nunca editando `pubspec.yaml` a mano. Al cerrar una entrega verificada, crea la versión: actualiza `CHANGELOG.md` y deja la etiqueta local `vX.Y.Z`.
+
 Ejecuta `flutter analyze` y las pruebas relevantes. Cambios del puente, dependencias o configuración Android requieren además compilar un APK y ejecutar las pruebas nativas disponibles. Documenta bloqueos de entorno con el error concreto; no registrarlos como pruebas aprobadas.
 
 Actualiza `docs/ESTADO.md` con cambios, comprobaciones reales, pendientes y siguiente acción reproducible. Actualiza `docs/PARIDAD.md` cuando una capacidad esté accesible y comprobada. Una clase importada o una prueba simulada no demuestra conexión real ni compatibilidad física Google/Huawei.

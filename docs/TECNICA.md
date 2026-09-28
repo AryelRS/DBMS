@@ -36,7 +36,8 @@ android/app/src/main/java/dev/aryel/dbms/
 android/app/src/main/java/{org,com}/...   adaptaciones Android de controladores
 android/db-drivers.gradle       reempaquetado de controladores
 integration_test/               pruebas reales en dispositivo
-scripts/                        verificación y destinos cifrados de prueba
+scripts/                        verificación, versionado, bases y destinos de prueba
+CHANGELOG.md                    registro de cambios por versión (scripts/version.py)
 ```
 
 ## Flujo de una conexión
@@ -164,6 +165,29 @@ flutter build apk --debug
 ./scripts/verificar.sh                         # todo lo anterior + auditoría sin Google (requiere rg)
 ```
 
+### Versionado
+
+La única fuente es `version: X.Y.Z+N` de `pubspec.yaml`. Gradle la convierte en `versionName` X.Y.Z y `versionCode` N, que crece en cada versión.
+
+- Versionado semántico según los commits convencionales desde la última etiqueta `vX.Y.Z`:
+  - `feat` sube la versión menor;
+  - `fix` y el resto suben el parche;
+  - un cambio incompatible (`!` o `BREAKING CHANGE`) sube la mayor, o la menor antes de 1.0.0.
+- Las compilaciones de depuración añaden el commit al `versionName`: `0.2.0-dev+1a2b3c4d`, más `.cambios` si había cambios sin confirmar. Ajustes muestra la versión real del paquete (canal `dev.aryel.dbms/app`).
+
+```bash
+scripts/version.py actual [-d <id-adb>]   # pubspec, etiqueta, pendiente, APK compilado e instalado
+scripts/version.py crear --simular        # muestra la versión siguiente y su registro
+scripts/version.py crear [auto|mayor|menor|parche]
+```
+
+`crear` exige un árbol sin cambios y hace tres cosas:
+1. actualiza `pubspec.yaml` y `CHANGELOG.md`;
+2. confirma `chore: versión X.Y.Z`;
+3. crea la etiqueta anotada local `vX.Y.Z`.
+
+No ejecuta `git push`. Con `--trailer` se añaden líneas finales al commit.
+
 Release: `flutter build apk --release`. La firma se configura con `DBMS_ANDROID_KEYSTORE`, `DBMS_ANDROID_STORE_PASSWORD`, `DBMS_ANDROID_KEY_ALIAS` y `DBMS_ANDROID_KEY_PASSWORD`; sin ellas el APK queda sin firmar.
 
 ## Pruebas en dispositivo
@@ -186,8 +210,11 @@ scripts/secretos_pruebas.py ejecutar -d <id-adb> [--solo TEXTO]
 ```bash
 scripts/pruebas_datos.py iniciar [--mariadb]   # PostgreSQL 16 y MySQL 8.4 (MariaDB 11.4 opcional)
 scripts/pruebas_datos.py ejecutar -d <id-adb> [-- --plain-name "texto"]
+scripts/pruebas_datos.py precargar -d <id-adb> [--reinstalar]
 scripts/pruebas_datos.py detener
 ```
+
+`ejecutar` precarga «Pruebas PostgreSQL» y «Pruebas MySQL» antes de las pruebas; `flutter test` instala encima y conserva los datos, y la prueba «precarga:» consulta cada base con la conexión guardada. Al terminar reinstala la app de depuración con ambas conexiones guardadas y deja `adb reverse` activo para probar a mano. `precargar` hace solo esa parte, por ejemplo tras recrear los contenedores, que cambian de contraseña. Las conexiones con el mismo nombre se actualizan. `detener` retira los `adb reverse` de estos puertos.
 
 Las contraseñas son aleatorias y solo viven en `$XDG_RUNTIME_DIR` mientras existen los contenedores. Las pruebas fijan la orientación vertical; la de autocompletado en MySQL gira a horizontal a propósito.
 
