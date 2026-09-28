@@ -979,6 +979,23 @@ void main() {
     );
   }
 
+  testWidgets('UI: Ajustes muestra la versión instalada', (tester) async {
+    await tester.pumpWidget(DbmsApp(gateway: NativeDatabaseGateway()));
+    await _settle(tester);
+    await _tap(tester, find.text('Ajustes'));
+    await _settle(tester);
+    // pubspec.yaml + commit de la compilación de depuración.
+    final label = find.textContaining(
+      RegExp(
+        r'Versión \d+\.\d+\.\d+-dev\+[0-9a-f]{8}(\.cambios)? \(\d+\) · depuración',
+      ),
+    );
+    await _reveal(tester, label);
+    _log(
+      'VERSIÓN | ${tester.widget<Text>(label.first).data!.split('\n').first}',
+    );
+  });
+
   testWidgets(
     'UI pg: explorar, editar una celda, confirmar y ejecutar un script',
     (tester) async {

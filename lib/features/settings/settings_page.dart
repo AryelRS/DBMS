@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/app_info.dart';
 import '../../core/workspace.dart';
 import 'ssh_page.dart';
 import '../../core/widgets.dart';
@@ -21,6 +22,7 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  final version = installedVersionLabel();
   String notificationStatus =
       'Comprueba el estado o activa las notificaciones para este dispositivo.';
   bool busy = false;
@@ -202,8 +204,13 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       ),
       const SizedBox(height: 20),
-      const Text(
-        'DBMS · versión Flutter inicial\nConexiones directas, sin servidor intermediario.\nConsulta el documento de progreso del repositorio para conocer la paridad y las tareas pendientes.',
+      FutureBuilder<String?>(
+        future: version,
+        builder: (context, snapshot) => Text(
+          'DBMS${snapshot.data == null ? '' : ' · ${snapshot.data}'}\n'
+          'Conexiones directas, sin servidor intermediario.\n'
+          'Consulta el documento de progreso del repositorio para conocer la paridad y las tareas pendientes.',
+        ),
       ),
     ],
   );
