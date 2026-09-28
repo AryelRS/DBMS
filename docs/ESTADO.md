@@ -1,6 +1,6 @@
 # Estado y continuidad
 
-Última actualización: **25 de septiembre de 2026**.
+Última actualización: **28 de septiembre de 2026**.
 
 ## Objetivo y decisiones
 
@@ -16,7 +16,7 @@ Se reutiliza el motor Android mediante un puente Flutter, conservando almacenami
 | 1. Motor Android | Puente, motor, cifrado y seguridad integrados; APK compilado | Completada; integración con servidores reales en fase 5 |
 | 2. Interfaz Flutter | Catálogo, formulario, consultas y exploración en móvil/tableta | Implementada; 14 pruebas Flutter aprobadas; dispositivo físico pendiente |
 | 3. Notificaciones | Pushwoosh/HMS opcional; verificar ausencia GMS/FCM | Integración y auditoría completadas; recepción real pendiente |
-| 4. Paridad | Completar matriz, edición transaccional, SSH, diagnósticos y exportaciones | En curso: SSH, scripts SQL, estructura y edición de filas comprobados en el teléfono |
+| 4. Paridad | Completar matriz, edición transaccional, SSH, diagnósticos y exportaciones | En curso: SSH, scripts SQL, edición de filas, autocompletado, diseñador de tablas y exportación completa comprobados en el teléfono con PostgreSQL y MySQL |
 | 5. Validación y distribución | Integraciones reales, dispositivos Google/Huawei, accesibilidad y firma | Pendiente |
 
 ## Registro de las sesiones del 24 y 25 de septiembre
@@ -188,18 +188,60 @@ Ninguna de las dos contraseñas aparece en la salida de las pruebas ni en 83.684
 - Auditoría de `debugRuntimeClasspath` y `releaseRuntimeClasspath` sin Firebase/GMS (ASM solo está en el classpath de compilación).
 - APK de depuración compilado e instalado por la prueba de integración.
 
-**Memoria**: el equipo tiene 14 GB y el daemon Gradle del proyecto usa `-Xmx8G`. Con el servidor Java de VS Code y varias sesiones, se agotó la memoria y VS Code se reinició dos veces. Conviene lanzar Gradle con `--no-daemon -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=768m"`.
+**Memoria**: el equipo tiene 14 GB. Durante esta sesión se agotó la memoria y VS Code se reinició dos veces. El usuario aclaró que la causa fueron otros proyectos y pestañas abiertas, no el proyecto, así que no hace falta limitar Gradle.
+
+## Autocompletado, diseñador de tablas y exportación completa (28 de septiembre)
+
+A petición del usuario, toda capacidad relacional nueva se prueba en el teléfono contra **MySQL real y PostgreSQL**. MariaDB queda como opcional (`iniciar --mariadb`). `scripts/pruebas_datos.py` levanta PostgreSQL 16.15 y MySQL 8.4.11 desde `605f34f`. El semillado de MySQL fuerza `--default-character-set=utf8mb4`: sin locale, el cliente de la imagen usaba latin1 y codificaba dos veces «Código».
+
+**Entregado.**
+- **Exportación completa** (`38f4869`): método `exportQuery` en streaming a CSV, JSON y XLSX (detalle en `ARQUITECTURA.md`). Está en «Exportar todo el resultado» de la consola, que exporta solo la sentencia de lectura ya ejecutada, y en «Exportar todo…» de la tabla, con los filtros y el orden activos. Diálogo con formato, guardar o compartir, progreso y cancelación.
+- **Autocompletado SQL** (`cac1855`):
+  - palabras clave por motor, tablas y columnas desde metadatos;
+  - columnas por alias o calificador y tablas del esquema de la sesión;
+  - sin sugerencias dentro de cadenas ni comentarios.
+- **Diseñador visual de tablas** (`5b8a5e5`):
+  - «Nueva tabla» en el explorador, con pestañas de columnas, índices, claves foráneas, opciones y vista previa SQL;
+  - la pestaña «Estructura» añade, renombra y elimina columnas, índices, claves foráneas y la tabla;
+  - eliminar una tabla exige escribir su nombre completo, además de la confirmación de producción.
+
+  Solo para PostgreSQL y MySQL/MariaDB y nunca en conexiones de solo lectura.
+
+**Defectos encontrados y corregidos:**
+- MySQL 8.4 rechaza un predeterminado literal en `TEXT`, `BLOB` y `JSON` («can't have a default value»), y el generador lo emitía sin paréntesis. Ahora usa `DEFAULT ('…')`.
+- Con el teléfono en horizontal y el teclado abierto:
+  - el `NavigationRail` desbordaba 197 píxeles; ahora se desplaza (`e5bc1a7`);
+  - la barra de sugerencias bajo el editor quedaba tapada; ahora se fija encima del teclado mientras el editor tiene foco.
+- El mensaje de confirmación del diseñador mostraba «dbms_datos / .» en MySQL, que no tiene esquema.
+- La primera ronda falló por la autorrotación del teléfono, que estaba de lado. Las pruebas ahora fijan la orientación vertical, y el autocompletado de MySQL gira a horizontal a propósito. `_tap` comprueba si el toque llega de verdad al objetivo, no solo si el centro cae en pantalla: un botón tapado por la barra de navegación inferior hacía fallar el recorrido.
+
+**Prueba real**: Redmi Note 9S (Android 12) con PostgreSQL 16.15 y MySQL 8.4.11 en Docker. Comando: `scripts/pruebas_datos.py iniciar` y luego `ejecutar -d 1ea64fa8`. Resultado: **19/19 pruebas**; las 7 omitidas son las de MariaDB, que no se inició.
+
+| Caso | Resultado real (PostgreSQL y MySQL) |
+| --- | --- |
+| Exportación completa | CSV/JSON/XLSX de 2.503 filas (más que el lote de 1.000); BOM, protección `=SUMA`, número de 23 dígitos exacto, NULL distinto de texto vacío; límite con `truncated`; descarte del archivo; rechazo de `DELETE` |
+| Exportar tabla con filtros | `buildTableExportQuery` con `saldo > 600` y orden descendente: 3 filas en orden 60, 59, 58 |
+| DDL del diseñador | `CREATE TABLE "Diseño Prueba"`: identidad/`AUTO_INCREMENT`, `VARCHAR(80)` con predeterminado `O'Brien \ camino`, `NUMERIC/DECIMAL(10, 2)`, `BOOLEAN`, `TEXT` con predeterminado, `UNIQUE`, índice compuesto, FK con `ON DELETE SET NULL` y comentarios. Fila insertada solo con la FK: todos los predeterminados correctos. Columnas, índices y FK verificados con `metadata` |
+| Estructura | Añadir columna (`CURRENT_TIMESTAMP` y comentario), renombrar a `observación`, eliminarla; añadir y eliminar índice único; eliminar y volver a añadir FK; renombrar y eliminar la tabla. Todo verificado con metadatos. El DDL en modo lectura se rechaza en Android |
+| Interfaz «Nueva tabla» | Explorar → «Nueva tabla» → nombre → «Añadir columna» → vista previa → «Crear tabla» → confirmar. La tabla aparece en el explorador con `id` PK y `cantidad` |
+| Interfaz autocompletado | `SELECT * FROM cli` → chip `clientes`; `SELECT c.no FROM clientes c` → chips `nota` y `nombre` → `c.nota`. PostgreSQL en vertical (esquema `ventas`); MySQL en horizontal con teclado |
+| Anteriores | Metadatos, filtros, esquema de sesión, scripts, transacciones de filas y recorrido de edición de PostgreSQL siguen aprobados |
+
+Ninguna de las dos contraseñas aparece en la salida de las pruebas ni en 128.092 líneas de logcat.
+
+**Comprobaciones:**
+- Flutter: formato Dart, `flutter analyze` sin avisos y **248 pruebas**, entre ellas 41 de autocompletado, 7 de la consola con sugerencias, 30 del DDL, 9 del diseñador y la del riel en horizontal con teclado.
+- Esta fase no cambia código Android. Siguen vigentes los 111 JUnit de `38f4869` y la auditoría sin Google tras el parche ASM. El APK de depuración lo compila e instala la prueba de integración.
 
 ## Pendientes priorizados
 
 0. Seguridad (ver `SEGURIDAD.md`): excluir componentes Huawei/Pushwoosh exportados cuando no estén configurados (S4, S5); confirmar la huella SSH en el primer uso (S6); opción `FLAG_SECURE` (S10); AAD en la bóveda con migración (S11).
 1. Próxima entrega de interfaz: administrar saltos SSH y claves, importar archivos mediante el selector nativo y seleccionar el salto desde el formulario. Reutilizar los métodos del puente existentes, sin devolver claves a Flutter; añadir pruebas de selección y conservación de credenciales. La integración inicial está terminada; no repetir su creación.
 2. Datos, siguiente entrega:
-   - Autocompletado SQL desde metadatos.
-   - Diseñador visual de tablas (CREATE TABLE con vista previa y ejecución por la consola).
-   - Exportación completa, no solo de la página visible.
-   - SQL Server real: el equipo no tiene memoria para su contenedor.
-   - Validar en el teléfono diagnósticos, paginación de la consola y abrir/guardar `.sql` con el selector real.
+   - Probar a mano el guardado y compartir de la exportación completa y de `.sql` con el selector real de Android. `integration_test` no puede manejar el selector del sistema.
+   - Diseñador: cambiar el tipo, la nulabilidad o el valor predeterminado de una columna existente (hoy solo añadir, renombrar y eliminar), y claves foráneas compuestas.
+   - SQL Server real para habilitar su diseñador y validar scripts y exportación.
+   - Validar en el teléfono los diagnósticos y la paginación de la consola.
 3. Revisar el resto de `PARIDAD.md` con bases desechables (`scripts/pruebas_datos.py`) y registrar versión del servidor y dispositivo.
 4. Completar administración avanzada y traducir mensajes heredados visibles al usuario.
 5. Configurar Pushwoosh/HMS fuera de Git y probar recepción con app activa, en segundo plano y cerrada.
@@ -241,6 +283,12 @@ Los commits locales conservan el detalle de cambios. Esta primera etapa deja una
 - `73b6c2e`: scripts SQL en la consola.
 - `228bade`: estructura de tablas, filtros, orden y edición de filas.
 - `431f5bb`: pruebas de datos en el teléfono con bases desechables.
+- `605f34f`: pruebas de datos con MySQL 8.4 además de PostgreSQL.
+- `38f4869`, `e2351dd`: exportación completa en CSV, JSON y XLSX, y su prueba en el teléfono.
+- `e5bc1a7`: riel de navegación desplazable en horizontal con teclado.
+- `cac1855`: autocompletado SQL y exportación completa desde la consola.
+- `5b8a5e5`: diseñador visual de tablas y edición de estructura.
+- `3b7a3cd`: pruebas en el teléfono del autocompletado, el diseñador y la exportación de tablas.
 
 ## Artefacto comprobado al cierre
 

@@ -25,8 +25,9 @@ lib/
   core/workspace.dart           favoritos, historial y fragmentos
   core/widgets.dart             confirmaciones, SecretField
   features/connections/         catálogo, formulario, modos TLS, informe de prueba
-  features/query/               editor SQL, parámetros, exportación
-  features/browse/              exploración relacional y NoSQL, edición, diagnósticos
+  core/full_export.dart         exportación completa (CSV, JSON, XLSX)
+  features/query/               editor SQL, scripts, autocompletado, parámetros, exportación
+  features/browse/              exploración relacional y NoSQL, edición, diseñador de tablas, diagnósticos
   features/settings/            ajustes, saltos y claves SSH
 android/app/src/main/java/dev/aryel/dbms/
   database/                     puente, conexiones, transportes, almacenes
@@ -61,8 +62,10 @@ Todas las respuestas llegan como `{data: …}`; los errores, como `PlatformExcep
 | `deleteConnection` | `id` | `{ok}` |
 | `testConnection` | `connection` | `{ok, message, phase, steps[], elapsedMs, serverVersion?, database?, tls?}` |
 | `query` | `connectionId, sql, readOnly, confirmedWrite, productionConfirmation, parameters?, database?, schema?, offset, pageSize, executionId` | Columnas, filas, filas afectadas, tiempo |
-| `cancel` | `executionId` | Cancela la sentencia en curso |
-| `metadata` | `connectionId, kind, database?, schema?, table?, filter?, limit, offset` | Bases, esquemas, tablas o columnas |
+| `script` | `connectionId, statements[], readOnly, confirmedWrite, productionConfirmation, stopOnError, transaction, database?, schema?, pageSize, executionId` | Resultado por sentencia, `failedIndex`, `committed`, `rolledBack`, `cancelled` |
+| `exportQuery` | `connectionId, sql, format` (`csv`, `json`, `xlsx`), `parameters?, database?, schema?, maxRows, executionId` | `{exportId, rows, truncated}`; archivo en la caché privada, guardado o compartido después por `dev.aryel.dbms/files` (`saveExport`, `shareExport`, `discardExport`) |
+| `cancel` | `executionId` | Cancela la consulta, el script o la exportación en curso |
+| `metadata` | `connectionId, kind, database?, schema?, table?, filter?, limit, offset` | Bases, esquemas, tablas, columnas, índices (`indexes`) o claves foráneas (`foreign-keys`) |
 | `tableTransaction` | `connectionId, table, changes[], confirmedWrite, productionConfirmation` | Cambios en una transacción con reversión íntegra |
 | `diagnostics` | `connectionId, action, sessionId?, confirmedAction, productionConfirmation` | Sesiones, bloqueos o interrupción |
 | `redis` / `mongo` / `etcd` | `connectionId, action, …` | Acciones acotadas por motor |
@@ -177,6 +180,16 @@ Los destinos se entregan cifrados:
 scripts/secretos_pruebas.py guardar < destinos.json && shred -u destinos.json
 scripts/secretos_pruebas.py ejecutar -d <id-adb> [--solo TEXTO]
 ```
+
+`integration_test/datos_real_test.dart` prueba la manipulación de datos (metadatos, filtros, scripts, transacciones de filas, exportación completa, DDL del diseñador y recorridos de interfaz) contra bases desechables en Docker:
+
+```bash
+scripts/pruebas_datos.py iniciar [--mariadb]   # PostgreSQL 16 y MySQL 8.4 (MariaDB 11.4 opcional)
+scripts/pruebas_datos.py ejecutar -d <id-adb> [-- --plain-name "texto"]
+scripts/pruebas_datos.py detener
+```
+
+Las contraseñas son aleatorias y solo viven en `$XDG_RUNTIME_DIR` mientras existen los contenedores. Las pruebas fijan la orientación vertical; la de autocompletado en MySQL gira a horizontal a propósito.
 
 Formato y detalles en [ESTADO.md](ESTADO.md#pruebas-en-dispositivo). Particularidades:
 - `flutter test` desinstala la app al terminar; el script la vuelve a instalar.
