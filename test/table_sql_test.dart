@@ -518,6 +518,78 @@ void main() {
       final optional = {'is_nullable': true};
       expect(initialInsertMode(optional), 'omit');
     });
+
+    test('solo exige valor la columna NOT NULL que la base no completa', () {
+      expect(columnRequiresValue({'is_nullable': false}), isTrue);
+      expect(columnRequiresValue({'is_nullable': true}), isFalse);
+      expect(
+        columnRequiresValue({'is_nullable': false, 'extra': 'YES'}),
+        isFalse,
+      );
+      expect(
+        columnRequiresValue({'is_nullable': false, 'column_default': '0'}),
+        isFalse,
+      );
+    });
+
+    test('texto vacío solo vale en columnas de texto', () {
+      for (final type in ['int4', 'BIGINT', 'numeric', 'DECIMAL', 'bool']) {
+        expect(columnAcceptsEmptyText({'data_type': type}), isFalse);
+      }
+      for (final type in ['date', 'timestamptz', 'DATETIME', 'uuid', 'jsonb']) {
+        expect(columnAcceptsEmptyText({'data_type': type}), isFalse);
+      }
+      for (final type in ['text', 'varchar', 'VARCHAR', 'bpchar', 'LONGTEXT']) {
+        expect(columnAcceptsEmptyText({'data_type': type}), isTrue);
+      }
+    });
+
+    test('rowDraftErrors: obligatoria omitida y número vacío', () {
+      const columns = [
+        {'name': 'id', 'data_type': 'int4', 'is_nullable': false},
+        {'name': 'texto', 'data_type': 'text', 'is_nullable': false},
+        {'name': 'nota', 'data_type': 'text', 'is_nullable': true},
+      ];
+      // El caso real: `notas.id` sin predeterminado, omitida al insertar.
+      expect(
+        rowDraftErrors(
+          columns: columns,
+          modes: {'id': 'omit', 'texto': 'value', 'nota': 'omit'},
+          texts: {'texto': 'prueba'},
+          inserting: true,
+        ),
+        {'id': 'Obligatoria: no admite NULL ni tiene valor predeterminado.'},
+      );
+      expect(
+        rowDraftErrors(
+          columns: columns,
+          modes: {'id': 'value', 'texto': 'value', 'nota': 'omit'},
+          texts: {'id': ' ', 'texto': ''},
+          inserting: true,
+        ),
+        {'id': 'Escribe un valor para int4.'},
+      );
+      // Texto vacío en una columna de texto es un valor válido.
+      expect(
+        rowDraftErrors(
+          columns: columns,
+          modes: {'id': 'value', 'texto': 'value', 'nota': 'omit'},
+          texts: {'id': '3', 'texto': ''},
+          inserting: true,
+        ),
+        isEmpty,
+      );
+      // Al actualizar, «Conservar» nunca es un error.
+      expect(
+        rowDraftErrors(
+          columns: columns,
+          modes: {'id': 'omit', 'texto': 'omit', 'nota': 'value'},
+          texts: {'nota': ''},
+          inserting: false,
+        ),
+        isEmpty,
+      );
+    });
   });
 
   test('tableTypeLabel e isViewType distinguen tablas y vistas', () {

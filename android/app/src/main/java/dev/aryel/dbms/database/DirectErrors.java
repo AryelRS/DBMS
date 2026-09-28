@@ -36,9 +36,36 @@ final class DirectErrors {
         Throwable root = error;
         while (root.getCause() != null && root.getCause() != root) root = root.getCause();
         String rootMessage = root.getMessage();
-        if (root != error && rootMessage != null && !rootMessage.isEmpty() && !message.contains(rootMessage)) {
-            return redact(message + "; causa: " + rootMessage);
+        String detail = root != error && rootMessage != null && !rootMessage.isEmpty() && !message.contains(rootMessage)
+                ? redact(message + "; causa: " + rootMessage)
+                : redact(message);
+        String hint = constraintHint(error);
+        return hint == null ? detail : hint + "\nDetalle del servidor: " + detail;
+    }
+
+    /**
+     * Explica en español las violaciones de integridad más comunes; el servidor
+     * responde en su idioma. PostgreSQL usa el SQLSTATE y MySQL/MariaDB su código.
+     */
+    static String constraintHint(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (!(cause instanceof java.sql.SQLException)) continue;
+            java.sql.SQLException sql = (java.sql.SQLException) cause;
+            String state = sql.getSQLState() == null ? "" : sql.getSQLState();
+            int code = sql.getErrorCode();
+            if ("23502".equals(state) || code == 1048 || code == 1364) {
+                return "Falta un valor obligatorio: la columna no admite NULL y no tiene valor predeterminado.";
+            }
+            if ("23505".equals(state) || code == 1062) {
+                return "Ya existe una fila con ese valor en la clave primaria o en una columna única.";
+            }
+            if ("23503".equals(state) || code == 1451 || code == 1452) {
+                return "La operación rompe una clave foránea: el valor referenciado no existe o hay filas que dependen de esta.";
+            }
+            if ("23514".equals(state) || code == 3819) {
+                return "Un valor no cumple una restricción CHECK de la tabla.";
+            }
         }
-        return redact(message);
+        return null;
     }
 }

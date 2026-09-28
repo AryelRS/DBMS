@@ -1007,6 +1007,136 @@ void main() {
     }
   });
 
+  for (final motor in ['pg', 'mysql']) {
+    testWidgets(
+      '$motor: restricciones violadas se explican en español',
+      (tester) async {
+        if (_config[motor] == null) {
+          return markTestSkipped('Sin bases de prueba');
+        }
+        final gateway = NativeDatabaseGateway();
+        final id = await _save(gateway, _connection(motor));
+        Future<String> rejected(Json change) async {
+          try {
+            await gateway.call('tableTransaction', {
+              'connectionId': id,
+              'database': 'dbms_datos',
+              'schema': motor == 'pg' ? 'ventas' : '',
+              'table': 'lineas',
+              'changes': [change],
+              'confirmedWrite': true,
+              'productionConfirmation': '',
+            });
+          } on DatabaseException catch (error) {
+            return error.message;
+          }
+          fail('Se esperaba un rechazo del servidor');
+        }
+
+        try {
+          // producto es NOT NULL sin predeterminado.
+          final missing = await rejected({
+            'kind': 'insert',
+            'values': {'pedido_id': '2', 'linea': '9'},
+          });
+          _log('RESTRICCIÓN NOT NULL | $motor | $missing');
+          expect(missing, startsWith('Falta un valor obligatorio'));
+          expect(missing, contains('Detalle del servidor: '));
+          final duplicate = await rejected({
+            'kind': 'insert',
+            'values': {'pedido_id': '1', 'linea': '1', 'producto': 'Otra'},
+          });
+          _log('RESTRICCIÓN ÚNICA | $motor | $duplicate');
+          expect(duplicate, startsWith('Ya existe una fila'));
+        } finally {
+          await gateway.call('deleteConnection', {'id': id});
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+  }
+
+  testWidgets(
+    'UI pg: insertar fila en una tabla con clave sin autoincremento',
+    (tester) async {
+      if (_config['pg'] == null) {
+        return markTestSkipped('Sin bases de prueba');
+      }
+      final gateway = NativeDatabaseGateway();
+      final id = await _save(gateway, _connection('pg', name: 'Inserción pg'));
+      try {
+        await _script(gateway, id, ['DELETE FROM public.notas WHERE id = 2']);
+        await tester.pumpWidget(DbmsApp(gateway: gateway));
+        await _settle(tester);
+        final card = find.ancestor(
+          of: find.text('Inserción pg'),
+          matching: find.byType(Card),
+        );
+        await _tap(
+          tester,
+          find.descendant(of: card, matching: find.text('Explorar')),
+        );
+        await _settle(tester);
+        await _tap(tester, find.widgetWithText(FilledButton, 'Cargar datos'));
+        await _tap(tester, find.widgetWithText(ListTile, 'dbms_datos'));
+        await _tap(tester, find.widgetWithText(ListTile, 'public'));
+        await _tap(tester, find.widgetWithText(ListTile, 'notas'));
+        await _waitFor(tester, find.text('esquema public'));
+        await _tap(tester, find.widgetWithText(FilledButton, 'Insertar fila'));
+        await _settle(tester);
+        // id int sin predeterminado: obligatoria y sin «Omitir».
+        expect(
+          find.text(
+            'Obligatoria: no admite NULL ni tiene valor predeterminado.',
+          ),
+          findsOneWidget,
+        );
+        await _tap(tester, find.text('Añadir a pendientes'));
+        await _settle(tester);
+        expect(find.text('Escribe un valor para int4.'), findsOneWidget);
+        _log('UI inserción | id vacío rechazado antes de enviar');
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Valor de id'),
+          '2',
+        );
+        await _tap(
+          tester,
+          find.widgetWithText(
+            DropdownButtonFormField<String>,
+            'Acción para texto',
+          ),
+        );
+        await _settle(tester);
+        await _tap(tester, find.text('Asignar valor').last);
+        await _settle(tester);
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Valor de texto'),
+          'prueba',
+        );
+        await _tap(tester, find.text('Añadir a pendientes'));
+        await _settle(tester);
+        await _tap(tester, find.text('Revisar y confirmar'));
+        await _tap(tester, find.text('Continuar'));
+        await _tap(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+        await _waitFor(tester, find.textContaining('Transacción confirmada'));
+        final row = await _query(
+          gateway,
+          id,
+          'SELECT texto FROM public.notas WHERE id = ?',
+          parameters: [2],
+        );
+        expect(row['rows'], [
+          ['prueba'],
+        ]);
+        _log('UI inserción | fila (2, prueba) confirmada');
+      } finally {
+        await _script(gateway, id, ['DELETE FROM public.notas WHERE id = 2']);
+        await gateway.call('deleteConnection', {'id': id});
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
   testWidgets('UI: Ajustes muestra la versión instalada', (tester) async {
     await tester.pumpWidget(DbmsApp(gateway: NativeDatabaseGateway()));
     await _settle(tester);

@@ -306,6 +306,35 @@ void main() {
         ),
         'Asignar NULL',
       );
+      // monto es obligatoria (NOT NULL sin predeterminado): no ofrece
+      // «Omitir» y un número vacío no se acepta.
+      expect(
+        find.text('Obligatoria: no admite NULL ni tiene valor predeterminado.'),
+        findsOneWidget,
+      );
+      final montoActions = tester
+          .widget<DropdownButton<String>>(
+            find.descendant(
+              of: find.widgetWithText(
+                DropdownButtonFormField<String>,
+                'Acción para monto',
+              ),
+              matching: find.byType(DropdownButton<String>),
+            ),
+          )
+          .items!
+          .map((item) => item.value);
+      expect(montoActions, ['value']);
+      await click(tester, find.text('Añadir a pendientes'));
+      expect(find.text('Revisa el campo «monto».'), findsOneWidget);
+      expect(find.text('Escribe un valor para numeric.'), findsOneWidget);
+      expect(find.text('Cambios pendientes (1/100)'), findsNothing);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Valor de monto'),
+        '12.50',
+      );
+      await tester.pump();
+      expect(find.text('Escribe un valor para numeric.'), findsNothing);
       await click(tester, find.text('Añadir a pendientes'));
       await review(tester);
       await continueReview(tester);
@@ -313,12 +342,10 @@ void main() {
       final request = gateway.calls
           .singleWhere((call) => call.$1 == 'tableTransaction')
           .$2;
-      // monto (NOT NULL sin predeterminado) ya arrancó en «Asignar valor», así
-      // que también viaja, con el texto vacío inicial del formulario.
       expect(request['changes'], [
         {
           'kind': 'insert',
-          'values': {'nombre': null, 'monto': ''},
+          'values': {'nombre': null, 'monto': '12.50'},
         },
       ]);
     },

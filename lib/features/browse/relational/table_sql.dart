@@ -329,13 +329,50 @@ bool columnAutoGenerates(Json column) {
       def.contains('identity');
 }
 
+/// Columna que exige un valor al insertar: no admite NULL y la base no lo
+/// genera ni tiene valor predeterminado. «Omitir» acabaría en NULL y el
+/// servidor rechazaría la fila.
+bool columnRequiresValue(Json column) =>
+    column['is_nullable'] != true &&
+    !columnAutoGenerates(column) &&
+    '${column['column_default'] ?? ''}'.isEmpty;
+
+final _nonTextualType = RegExp(
+  r'int|serial|numeric|decimal|real|double|float|money|bool|bit|date|time|uuid|json|bytea|blob|binary',
+  caseSensitive: false,
+);
+
+/// Un texto vacío solo es un valor válido en columnas de texto; en números,
+/// fechas o booleanos no significa nada (y NULL tiene su propia opción).
+bool columnAcceptsEmptyText(Json column) =>
+    !_nonTextualType.hasMatch('${column['data_type'] ?? ''}');
+
 /// Modo inicial (`omit`/`value`) del selector de inserción para una columna.
-String initialInsertMode(Json column) {
-  if (columnAutoGenerates(column)) return 'omit';
-  final def = '${column['column_default'] ?? ''}';
-  if (def.isNotEmpty) return 'omit';
-  if (column['is_nullable'] != true) return 'value';
-  return 'omit';
+String initialInsertMode(Json column) =>
+    columnRequiresValue(column) ? 'value' : 'omit';
+
+/// Problemas de un borrador de fila antes de añadirlo a pendientes, por
+/// columna. [modes] tiene `omit`, `value` o `null` y [texts] lo escrito.
+Map<String, String> rowDraftErrors({
+  required List<Json> columns,
+  required Map<String, String> modes,
+  required Map<String, String> texts,
+  required bool inserting,
+}) {
+  final errors = <String, String>{};
+  for (final column in columns) {
+    final name = '${column['name']}';
+    final mode = modes[name] ?? 'omit';
+    if (inserting && mode == 'omit' && columnRequiresValue(column)) {
+      errors[name] =
+          'Obligatoria: no admite NULL ni tiene valor predeterminado.';
+    } else if (mode == 'value' &&
+        (texts[name] ?? '').trim().isEmpty &&
+        !columnAcceptsEmptyText(column)) {
+      errors[name] = 'Escribe un valor para ${column['data_type']}.';
+    }
+  }
+  return errors;
 }
 
 /// Aviso junto al selector de inserción cuando el modo inicial es «Omitir».

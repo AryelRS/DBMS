@@ -1325,6 +1325,8 @@ class _RowEditor extends StatefulWidget {
 class _RowEditorState extends State<_RowEditor> {
   final Map<String, TextEditingController> controllers = {};
   final Map<String, String> modes = {};
+  Map<String, String> fieldErrors = {};
+  final errorKey = GlobalKey();
   String? error;
   bool get inserting => widget.row == null;
   @override
@@ -1359,11 +1361,35 @@ class _RowEditorState extends State<_RowEditor> {
       if (modes[name] == 'null') values[name] = null;
       if (modes[name] == 'value') values[name] = controllers[name]!.text;
     }
+    fieldErrors = rowDraftErrors(
+      columns: widget.columns,
+      modes: modes,
+      texts: {
+        for (final entry in controllers.entries) entry.key: entry.value.text,
+      },
+      inserting: inserting,
+    );
+    if (fieldErrors.isNotEmpty) {
+      showError(
+        'Revisa ${fieldErrors.length == 1 ? 'el campo' : 'los campos'} '
+        '${fieldErrors.keys.map((name) => '«$name»').join(', ')}.',
+      );
+      return;
+    }
     if (!inserting && values.isEmpty) {
-      setState(() => error = 'Selecciona al menos un campo para modificar.');
+      showError('Selecciona al menos un campo para modificar.');
       return;
     }
     Navigator.pop(context, values);
+  }
+
+  /// El aviso está al principio del formulario desplazable: se lleva a la vista.
+  void showError(String message) {
+    setState(() => error = message);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = errorKey.currentContext;
+      if (target != null && target.mounted) Scrollable.ensureVisible(target);
+    });
   }
 
   @override
@@ -1383,12 +1409,15 @@ class _RowEditorState extends State<_RowEditor> {
           if (error != null)
             Text(
               error!,
+              key: errorKey,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ...widget.columns.map((column) {
             final name = column['name'] as String;
             final locked = !inserting && column['is_primary_key'] == true;
+            final required = inserting && columnRequiresValue(column);
             final hint = inserting ? insertModeHint(column) : null;
+            final fieldError = fieldErrors[name];
             return Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Column(
@@ -1403,16 +1432,25 @@ class _RowEditorState extends State<_RowEditor> {
                       isExpanded: true,
                       decoration: InputDecoration(
                         labelText: 'Acción para $name',
-                        helperText: modes[name] == 'omit' ? hint : null,
+                        helperText: required
+                            ? 'Obligatoria: no admite NULL ni tiene valor predeterminado.'
+                            : modes[name] == 'omit'
+                            ? hint
+                            : null,
                         helperMaxLines: 2,
+                        errorText: modes[name] == 'omit' ? fieldError : null,
+                        errorMaxLines: 2,
                       ),
                       items: [
-                        DropdownMenuItem(
-                          value: 'omit',
-                          child: Text(
-                            inserting ? 'Omitir (predeterminado)' : 'Conservar',
+                        if (!required)
+                          DropdownMenuItem(
+                            value: 'omit',
+                            child: Text(
+                              inserting
+                                  ? 'Omitir (predeterminado)'
+                                  : 'Conservar',
+                            ),
                           ),
-                        ),
                         const DropdownMenuItem(
                           value: 'value',
                           child: Text('Asignar valor'),
@@ -1423,8 +1461,10 @@ class _RowEditorState extends State<_RowEditor> {
                             child: Text('Asignar NULL'),
                           ),
                       ],
-                      onChanged: (value) =>
-                          setState(() => modes[name] = value!),
+                      onChanged: (value) => setState(() {
+                        modes[name] = value!;
+                        fieldErrors.remove(name);
+                      }),
                     ),
                     if (modes[name] == 'value')
                       TextField(
@@ -1433,7 +1473,12 @@ class _RowEditorState extends State<_RowEditor> {
                         enableSuggestions: false,
                         decoration: InputDecoration(
                           labelText: 'Valor de $name',
+                          errorText: fieldError,
+                          errorMaxLines: 2,
                         ),
+                        onChanged: fieldError == null
+                            ? null
+                            : (_) => setState(() => fieldErrors.remove(name)),
                         maxLines: 3,
                         minLines: 1,
                       ),
