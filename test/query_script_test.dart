@@ -314,6 +314,14 @@ void main() {
     );
     await tester.tap(find.byType(SwitchListTile).first);
     await tester.pumpAndSettle();
+    // Con el editor enfocado, la barra de sugerencias ocupa el pie y
+    // «Opciones de script» queda fuera del viewport: hace falta desplazar.
+    await tester.scrollUntilVisible(
+      find.text('Opciones de script'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Opciones de script'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);

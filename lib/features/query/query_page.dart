@@ -3,10 +3,14 @@ import 'package:flutter/material.dart';
 import '../../core/database_gateway.dart';
 import '../../core/workspace.dart';
 import '../../core/widgets.dart';
+import '../../core/full_export.dart';
 import 'sql_parameters.dart';
 import 'result_export.dart';
 import 'sql_script.dart';
 import 'script_results.dart';
+import 'sql_completion.dart';
+import 'sql_metadata_cache.dart';
+import 'completion_bar.dart';
 
 class QueryPage extends StatefulWidget {
   const QueryPage({super.key, required this.workspace});
@@ -35,14 +39,88 @@ class _QueryPageState extends State<QueryPage> {
   int offset = 0;
   Json? executedRequest;
   int generation = 0;
+  late final metadataCache = SqlMetadataCache(widget.workspace.gateway);
+  bool suggestionsEnabled = true;
+  SqlCompletionResult? completion;
+
+  @override
+  void initState() {
+    super.initState();
+    sql.addListener(_updateCompletion);
+    database.addListener(_updateCompletion);
+    schema.addListener(_updateCompletion);
+    metadataCache.addListener(_updateCompletion);
+    sqlFocus.addListener(_onSqlFocusChange);
+  }
+
+  /// La barra de sugerencias solo se muestra con el editor enfocado.
+  void _onSqlFocusChange() => setState(() {});
+
   @override
   void dispose() {
+    sql.removeListener(_updateCompletion);
+    database.removeListener(_updateCompletion);
+    schema.removeListener(_updateCompletion);
+    metadataCache.removeListener(_updateCompletion);
+    sqlFocus.removeListener(_onSqlFocusChange);
+    metadataCache.dispose();
     sql.dispose();
     sqlFocus.dispose();
     database.dispose();
     schema.dispose();
     parameters.dispose();
     super.dispose();
+  }
+
+  /// Recalcula las sugerencias para la posición actual del cursor. Se llama
+  /// al escribir SQL, cambiar base/esquema y cuando el caché de metadatos
+  /// recibe una respuesta (puede llegar después de varias pulsaciones).
+  void _updateCompletion() {
+    final connection = widget.workspace.selected;
+    if (!suggestionsEnabled ||
+        running ||
+        connection == null ||
+        !isRelational(connection)) {
+      if (completion != null) setState(() => completion = null);
+      return;
+    }
+    metadataCache.configure(
+      connectionId: connection['id'] as String,
+      database: database.text.trim(),
+      schema: schema.text.trim(),
+    );
+    final selection = sql.selection;
+    if (!selection.isValid || !selection.isCollapsed) {
+      if (completion != null) setState(() => completion = null);
+      return;
+    }
+    final result = sqlCompletions(
+      script: sql.text,
+      caret: selection.baseOffset,
+      dbType: connection['dbType'] as String,
+      currentSchema: schema.text.trim(),
+      tables: metadataCache.tables,
+      columnsByTable: metadataCache.columnsByTable,
+    );
+    setState(() => completion = result);
+    if (result.relationSearch != null) {
+      metadataCache.searchTables(result.relationSearch!);
+    }
+    for (final table in result.referencedTables) {
+      metadataCache.ensureColumns(table);
+    }
+  }
+
+  /// Inserta [item] en el lugar del token bajo el cursor y conserva el foco.
+  void _applyCompletion(SqlCompletionItem item) {
+    final current = completion;
+    if (current == null) return;
+    final applied = applySqlCompletion(sql.text, current, item);
+    sql.value = TextEditingValue(
+      text: applied.sql,
+      selection: TextSelection.collapsed(offset: applied.caret),
+    );
+    sqlFocus.requestFocus();
   }
 
   /// SQL a ejecutar con «Ejecutar»: la selección del editor si la hay; si
@@ -430,6 +508,31 @@ class _QueryPageState extends State<QueryPage> {
     }
   }
 
+  /// Solo para el resultado de una sentencia ejecutada en modo lectura (no
+  /// para scripts ni para una escritura confirmada).
+  bool get canExportFullResult =>
+      result != null &&
+      executedRequest != null &&
+      executedRequest!['readOnly'] == true;
+
+  Future<void> exportFullResult() async {
+    final request = executedRequest;
+    final connection = widget.workspace.selected;
+    if (request == null || connection == null || !canExportFullResult) return;
+    await showFullExportDialog(
+      context,
+      gateway: widget.workspace.gateway,
+      request: {
+        'connectionId': request['connectionId'],
+        'database': request['database'],
+        'schema': request['schema'],
+        'sql': request['sql'],
+        if (request['parameters'] != null) 'parameters': request['parameters'],
+      },
+      baseName: '${connection['name']}',
+    );
+  }
+
   Future<void> exportPage(String mode) async {
     if (result == null) return;
     try {
@@ -649,7 +752,7 @@ class _QueryPageState extends State<QueryPage> {
       );
     }
     final canWrite = connection['readOnly'] != true;
-    return ListView(
+    final form = ListView(
       padding: const EdgeInsets.all(20),
       children: [
         Text('Consola SQL', style: Theme.of(context).textTheme.headlineMedium),
@@ -858,38 +961,51 @@ class _QueryPageState extends State<QueryPage> {
             '${result!['affected_rows'] ?? 0} filas afectadas · Página ${offset ~/ 50 + 1}',
           ),
           const SizedBox(height: 12),
-          PopupMenuButton<String>(
-            tooltip: 'Exportar la página visible',
-            onSelected: exportPage,
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'save-csv',
-                child: Text('Guardar página CSV'),
-              ),
-              PopupMenuItem(
-                value: 'save-json',
-                child: Text('Guardar página JSON'),
-              ),
-              PopupMenuItem(
-                value: 'share-csv',
-                child: Text('Compartir página CSV'),
-              ),
-              PopupMenuItem(
-                value: 'share-json',
-                child: Text('Compartir página JSON'),
-              ),
-            ],
-            child: const Padding(
-              padding: EdgeInsets.all(12),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.ios_share),
-                  SizedBox(width: 8),
-                  Text('Exportar página'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              PopupMenuButton<String>(
+                tooltip: 'Exportar la página visible',
+                onSelected: exportPage,
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'save-csv',
+                    child: Text('Guardar página CSV'),
+                  ),
+                  PopupMenuItem(
+                    value: 'save-json',
+                    child: Text('Guardar página JSON'),
+                  ),
+                  PopupMenuItem(
+                    value: 'share-csv',
+                    child: Text('Compartir página CSV'),
+                  ),
+                  PopupMenuItem(
+                    value: 'share-json',
+                    child: Text('Compartir página JSON'),
+                  ),
                 ],
+                child: const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.ios_share),
+                      SizedBox(width: 8),
+                      Text('Exportar página'),
+                    ],
+                  ),
+                ),
               ),
-            ),
+              if (canExportFullResult)
+                OutlinedButton.icon(
+                  onPressed: exportFullResult,
+                  icon: const Icon(Icons.save_alt),
+                  label: const Text('Exportar todo el resultado'),
+                ),
+            ],
           ),
           QueryTable(result: result!),
           if (result!['truncated'] == true)
@@ -913,6 +1029,29 @@ class _QueryPageState extends State<QueryPage> {
             result: scriptResult!,
             statements: scriptStatements ?? const [],
             onLocateError: _locateStatement,
+          ),
+      ],
+    );
+    // Bajo el editor, el teclado taparía la barra (sobre todo en horizontal):
+    // mientras se escribe queda fija al pie, justo encima del teclado.
+    return Column(
+      children: [
+        Expanded(child: form),
+        if (sqlFocus.hasFocus)
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: CompletionBar(
+                result: running ? null : completion,
+                enabled: suggestionsEnabled,
+                onSelect: _applyCompletion,
+                onToggle: (value) => setState(() {
+                  suggestionsEnabled = value;
+                  if (!value) completion = null;
+                }),
+              ),
+            ),
           ),
       ],
     );
