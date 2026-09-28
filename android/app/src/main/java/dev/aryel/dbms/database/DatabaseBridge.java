@@ -8,6 +8,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.net.Uri;
+import android.util.Log;
 
 import android.content.Context;
 import io.flutter.plugin.common.BinaryMessenger;
@@ -283,6 +284,7 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
 
     public void listConnections(DatabaseCall call) {
         run(call, () -> {
+            importDebugSeed();
             BridgeArray result = new BridgeArray();
             for (JSONObject config : store().all()) result.put(DirectConnectionValidator.summary(config));
             return result;
@@ -351,6 +353,20 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
 
     private boolean isDebuggable() {
         return (getContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    /**
+     * Conexiones de las bases desechables de {@code scripts/pruebas_datos.py}. Un error
+     * no impide listar las conexiones ya guardadas; el mensaje nunca incluye secretos.
+     */
+    private void importDebugSeed() {
+        try {
+            int imported = DirectDebugSeed.importIfPresent(
+                    getContext().getFilesDir(), isDebuggable(), store());
+            if (imported > 0) Log.i("DBMS-Precarga", "Conexiones de prueba precargadas: " + imported);
+        } catch (Exception error) {
+            Log.w("DBMS-Precarga", "Precarga descartada: " + DirectErrors.friendlyMessage(error));
+        }
     }
 
     public void metadata(DatabaseCall call) {

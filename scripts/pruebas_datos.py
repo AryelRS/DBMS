@@ -11,11 +11,18 @@ La configuración se entrega igual que en `secretos_pruebas.py`: por
 `adb exec-in` + `run-as` al almacenamiento privado de la app depurable, y la
 prueba `integration_test/datos_real_test.dart` la borra al leerla.
 
+Al terminar `ejecutar` (salvo con `--sin-reinstalar`) se reinstala el APK de
+depuración con las conexiones «Pruebas PostgreSQL» y «Pruebas MySQL» ya
+guardadas y `adb reverse` activo, listas para probar a mano. La app las importa
+al arrancar (solo si es depurable), borra el archivo y cifra las contraseñas con
+Android Keystore; si ya existen con ese nombre, las actualiza.
+
 Uso:
   scripts/pruebas_datos.py iniciar [--mariadb]      # crea contenedores y datos
   scripts/pruebas_datos.py ejecutar -d <id> [--sin-reinstalar] [-- args de flutter test]
+  scripts/pruebas_datos.py precargar -d <id> [--reinstalar]  # solo instala y precarga
   scripts/pruebas_datos.py sql pg|mysql|maria       # consola en el contenedor
-  scripts/pruebas_datos.py detener                 # elimina contenedores y estado
+  scripts/pruebas_datos.py detener                 # elimina contenedores, estado y adb reverse
 """
 import argparse
 import json
@@ -28,6 +35,9 @@ from pathlib import Path
 
 APP = "dev.aryel.dbms"
 DEVICE_FILE = "files/prueba_datos.json"
+SEED_FILE = "files/conexiones_precargadas.json"
+SEED_NAMES = {"pg": "Pruebas PostgreSQL", "mysql": "Pruebas MySQL", "maria": "Pruebas MariaDB"}
+ENGINE_TYPES = {"pg": "postgres", "mysql": "mysql", "maria": "mysql"}
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
 STATE = RUNTIME / "dbms-pruebas-datos.json"
@@ -231,6 +241,57 @@ def _install_debug_app(device: str) -> None:
         sys.exit(f"No se pudo instalar el APK: {result.stderr.decode().strip()}")
 
 
+def _reverse(device: str, state: dict) -> None:
+    for motor in state:
+        port = str(state[motor]["port"])
+        if _adb(device, "reverse", f"tcp:{port}", f"tcp:{port}").returncode != 0:
+            sys.exit("No se pudo configurar adb reverse.")
+
+
+def _push_private(device: str, path: str, payload: dict) -> None:
+    """Escribe un JSON en el almacenamiento privado de la app (0600), sin pasar por disco."""
+    pushed = _adb(
+        device, "exec-in",
+        f"run-as {APP} sh -c 'mkdir -p files && umask 077 && cat > {path}'",
+        data=json.dumps(payload).encode(),
+    )
+    if pushed.returncode != 0:
+        sys.exit(f"No se pudo entregar {path} con run-as: {pushed.stderr.decode().strip()}")
+
+
+def _preload(device: str, state: dict) -> None:
+    """Deja guardadas en la app las conexiones de las bases desechables."""
+    _reverse(device, state)
+    seed = {"conexiones": [
+        {"name": SEED_NAMES[motor], "dbType": ENGINE_TYPES[motor],
+         "note": "Base desechable de scripts/pruebas_datos.py; «precargar» la actualiza.",
+         "host": "127.0.0.1", "port": value["port"], "database": "dbms_datos",
+         "username": "dbms_app", "password": value["password"], "ssl": False, "sslMode": "disable",
+         "connectionMode": "direct", "connectTimeoutSecs": 15, "readOnly": False, "isProduction": False}
+        for motor, value in state.items()
+    ]}
+    # La app importa el archivo en su primer listado de conexiones, al arrancar.
+    _adb(device, "shell", "am", "force-stop", APP)
+    _push_private(device, SEED_FILE, seed)
+    since = _adb(device, "shell", "date", "+%m-%d %H:%M:%S.000").stdout.decode().strip()
+    _adb(device, "shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
+    for _ in range(60):
+        if _adb(device, "shell", "run-as", APP, "ls", SEED_FILE).returncode != 0:
+            break
+        time.sleep(0.5)
+    else:
+        # Nunca se deja el archivo con contraseñas si la app no lo consumió.
+        _adb(device, "shell", "run-as", APP, "rm", "-f", SEED_FILE)
+        sys.exit("La app no importó las conexiones en 30 s; se borró el archivo de precarga.")
+    time.sleep(1)
+    log = _adb(device, "logcat", "-d", "-T", since, "-s", "DBMS-Precarga").stdout.decode(errors="replace").strip()
+    last = log.splitlines()[-1] if log else ""
+    if "precargadas" not in last:
+        sys.exit(f"La app descartó la precarga: {last or 'sin registro DBMS-Precarga'}")
+    names = " y ".join(f"«{SEED_NAMES[motor]}»" for motor in state)
+    print(f"Conexiones precargadas: {names}; adb reverse activo hasta «detener» o desconectar el teléfono.")
+
+
 def command_run(args) -> None:
     state = _load_state()
     config = {
@@ -238,34 +299,41 @@ def command_run(args) -> None:
                 "usuario": "dbms_app", "contrasena": value["password"]}
         for motor, value in state.items()
     }
-    for motor in state:
-        port = str(state[motor]["port"])
-        if _adb(args.device, "reverse", f"tcp:{port}", f"tcp:{port}").returncode != 0:
-            sys.exit("No se pudo configurar adb reverse.")
+    _reverse(args.device, state)
     if not _adb(args.device, "shell", "pm", "path", APP).stdout.strip():
         _install_debug_app(args.device)
-    pushed = _adb(
-        args.device, "exec-in",
-        f"run-as {APP} sh -c 'mkdir -p files && umask 077 && cat > {DEVICE_FILE}'",
-        data=json.dumps(config).encode(),
-    )
-    if pushed.returncode != 0:
-        sys.exit(f"No se pudo entregar la configuración con run-as: {pushed.stderr.decode().strip()}")
+    _push_private(args.device, DEVICE_FILE, config)
     try:
         command = ["flutter", "test", "integration_test/datos_real_test.dart", "-d", args.device, *args.flutter]
         code = subprocess.run(command, cwd=ROOT).returncode
     finally:
         _adb(args.device, "shell", "run-as", APP, "rm", "-f", DEVICE_FILE)
-        for motor in state:
-            _adb(args.device, "reverse", "--remove", f"tcp:{state[motor]['port']}")
+        if args.sin_reinstalar:
+            for motor in state:
+                _adb(args.device, "reverse", "--remove", f"tcp:{state[motor]['port']}")
     if not args.sin_reinstalar:
+        # `flutter test` desinstala la app: se reinstala con las conexiones ya guardadas.
         _install_debug_app(args.device)
+        _preload(args.device, state)
     sys.exit(code)
+
+
+def command_preload(args) -> None:
+    state = _load_state()
+    if args.reinstalar or not _adb(args.device, "shell", "pm", "path", APP).stdout.strip():
+        _install_debug_app(args.device)
+    _preload(args.device, state)
 
 
 def command_stop(_args, quiet: bool = False) -> None:
     for spec in (PG, MYSQL, MARIA):
         subprocess.run(["docker", "rm", "-f", spec["name"]], capture_output=True)
+    # Solo los puertos de estas bases: otras sesiones pueden usar su propio adb reverse.
+    listed = subprocess.run(["adb", "devices"], capture_output=True, text=True)
+    for line in listed.stdout.splitlines()[1:]:
+        if line.endswith("\tdevice"):
+            for spec in (PG, MYSQL, MARIA):
+                _adb(line.split("\t")[0], "reverse", "--remove", f"tcp:{spec['port']}")
     if STATE.exists():
         STATE.unlink()
     if not quiet:
@@ -287,6 +355,10 @@ def main() -> None:
     run.add_argument("--sin-reinstalar", action="store_true", help="no reinstalar la app normal al terminar")
     run.add_argument("flutter", nargs=argparse.REMAINDER, help="argumentos adicionales tras «--»")
     run.set_defaults(func=command_run)
+    preload = commands.add_parser("precargar", help="instala la app de depuración con las conexiones guardadas")
+    preload.add_argument("-d", "--device", required=True, help="identificador de adb")
+    preload.add_argument("--reinstalar", action="store_true", help="compila e instala el APK aunque ya esté instalado")
+    preload.set_defaults(func=command_preload)
     args = parser.parse_args()
     if getattr(args, "flutter", None) and args.flutter[0] == "--":
         args.flutter = args.flutter[1:]
