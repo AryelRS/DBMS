@@ -15,12 +15,17 @@ class CompletionBar extends StatelessWidget {
     required this.enabled,
     required this.onSelect,
     required this.onToggle,
+    this.trailing,
   });
 
   final SqlCompletionResult? result;
   final bool enabled;
   final ValueChanged<SqlCompletionItem> onSelect;
   final ValueChanged<bool> onToggle;
+
+  /// Acción al final de la barra; la consola pone aquí «Ejecutar» cuando el
+  /// teclado deja tan poco alto que oculta su barra de herramientas.
+  final Widget? trailing;
 
   static IconData _iconFor(SqlCompletionItem item) => switch (item.kind) {
     SqlCompletionKind.keyword => Icons.code,
@@ -76,6 +81,11 @@ class CompletionBar extends StatelessWidget {
                     },
                   ),
           ),
+          if (trailing != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: trailing,
+            ),
         ],
       ),
     );

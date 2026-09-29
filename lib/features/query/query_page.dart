@@ -793,6 +793,12 @@ class QueryPageState extends State<QueryPage> {
         splitPanels =
             size == WorkspaceSize.expanded && constraints.maxHeight >= 400;
         final showContext = constraints.maxHeight >= 330;
+        final editing =
+            sqlFocus.hasFocus && (splitPanels || selectedPanel == 0);
+        // Escribiendo con poco alto (teléfono horizontal con teclado), la
+        // barra de herramientas y las pestañas ceden su sitio al editor;
+        // «Ejecutar» pasa a la barra de sugerencias.
+        final typingTight = editing && constraints.maxHeight < 200;
         final editor = _editor(showContext: showContext);
         final results = _results();
         return CallbackShortcuts(
@@ -813,8 +819,8 @@ class QueryPageState extends State<QueryPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _toolbar(connection),
-                if (!splitPanels) _panelTabs(),
+                if (!typingTight) _toolbar(connection),
+                if (!splitPanels && !typingTight) _panelTabs(),
                 Expanded(
                   child: splitPanels
                       ? Column(
@@ -841,7 +847,7 @@ class QueryPageState extends State<QueryPage> {
                           ],
                         ),
                 ),
-                if (sqlFocus.hasFocus && (splitPanels || selectedPanel == 0))
+                if (editing)
                   SafeArea(
                     top: false,
                     child: CompletionBar(
@@ -852,6 +858,26 @@ class QueryPageState extends State<QueryPage> {
                         suggestionsEnabled = value;
                         if (!value) completion = null;
                       }),
+                      trailing: !typingTight
+                          ? null
+                          : running
+                          ? DbmsButton(
+                              onPressed: cancel,
+                              icon: const Icon(Icons.stop_outlined, size: 18),
+                              child: const Text('Cancelar'),
+                            )
+                          : Tooltip(
+                              message: 'Ejecutar · Ctrl+Enter',
+                              child: DbmsButton(
+                                primary: true,
+                                onPressed: execute,
+                                icon: const Icon(
+                                  Icons.play_arrow_outlined,
+                                  size: 18,
+                                ),
+                                child: const Text('Ejecutar'),
+                              ),
+                            ),
                     ),
                   ),
               ],

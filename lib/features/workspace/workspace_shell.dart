@@ -41,6 +41,12 @@ class WorkspaceShell extends StatelessWidget {
         56 +
         (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(0.0, 42.0) * 3;
     final colors = Theme.of(context).colorScheme;
+    final media = MediaQuery.of(context);
+    // Con el teclado abierto en un teléfono horizontal apenas quedan 120 dp
+    // útiles: la cabecera se oculta para dejar sitio al editor.
+    final keyboardTight =
+        media.viewInsets.bottom > 0 &&
+        media.size.height - media.viewInsets.bottom - media.padding.top < 240;
     void explorer() => showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -93,60 +99,67 @@ class WorkspaceShell extends StatelessWidget {
       ),
     };
     return Scaffold(
-      appBar: PreferredSize(
-        preferredSize: Size.fromHeight(barHeight),
-        child: SafeArea(
-          bottom: false,
-          child: Container(
-            height: barHeight,
-            decoration: BoxDecoration(
-              color: colors.surface,
-              border: Border(bottom: BorderSide(color: colors.outlineVariant)),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Row(
-              children: [
-                if (!compact) ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Icon(
-                      Icons.storage_outlined,
-                      size: 22,
-                      color: colors.primary,
+      appBar: keyboardTight
+          ? null
+          : PreferredSize(
+              preferredSize: Size.fromHeight(barHeight),
+              child: SafeArea(
+                bottom: false,
+                child: Container(
+                  height: barHeight,
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    border: Border(
+                      bottom: BorderSide(color: colors.outlineVariant),
                     ),
                   ),
-                  const Text(
-                    'DBMS',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(width: 24),
-                ],
-                if (size != WorkspaceSize.expanded)
-                  DbmsIconButton(
-                    icon: Icons.account_tree_outlined,
-                    label: 'Abrir explorador',
-                    onPressed: explorer,
-                  ),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: _ConnectionTrigger(
-                      workspace: workspace,
-                      beforeChange: beforeConnectionChange,
-                    ),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      if (!compact) ...[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Icon(
+                            Icons.storage_outlined,
+                            size: 22,
+                            color: colors.primary,
+                          ),
+                        ),
+                        const Text(
+                          'DBMS',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 24),
+                      ],
+                      if (size != WorkspaceSize.expanded)
+                        DbmsIconButton(
+                          icon: Icons.account_tree_outlined,
+                          label: 'Abrir explorador',
+                          onPressed: explorer,
+                        ),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: _ConnectionTrigger(
+                            workspace: workspace,
+                            beforeChange: beforeConnectionChange,
+                          ),
+                        ),
+                      ),
+                      DbmsIconButton(
+                        icon: Icons.search_outlined,
+                        label: 'Buscar comandos (Ctrl+K)',
+                        onPressed: onCommands,
+                      ),
+                    ],
                   ),
                 ),
-                DbmsIconButton(
-                  icon: Icons.search_outlined,
-                  label: 'Buscar comandos (Ctrl+K)',
-                  onPressed: onCommands,
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
-      ),
-      body: SafeArea(top: false, bottom: false, child: content),
+      body: SafeArea(top: keyboardTight, bottom: false, child: content),
       bottomNavigationBar:
           compact && MediaQuery.viewInsetsOf(context).bottom == 0
           ? SafeArea(top: false, child: navigation)

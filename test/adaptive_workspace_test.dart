@@ -312,17 +312,66 @@ void main() {
     tester,
   ) async {
     await launch(tester, const Size(800, 360));
+    // El teclado aparece con el selector abierto (su búsqueda toma el foco);
+    // con tan poco alto la cabecera se oculta y la paleta se abre con Ctrl+K.
+    await tester.tap(find.byTooltip('Cambiar conexión'));
+    await tester.pumpAndSettle();
     tester.view.viewInsets = const FakeViewPadding(bottom: 210);
     addTearDown(tester.view.resetViewInsets);
-    await tester.tap(find.byTooltip('Cambiar conexión'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await tester.tap(find.byTooltip('Cerrar selector'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Buscar comandos (Ctrl+K)'));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
+    expect(
+      find.widgetWithText(TextField, 'Paleta de comandos'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
   });
+
+  testWidgets(
+    'teléfono horizontal con teclado real: consola y sugerencias caben sin desbordar',
+    (tester) async {
+      // Medidas del Redmi Note 9S: 788×393 dp, barra de estado de 37 dp y
+      // teclado de 232 dp. Quedan unos 123 dp útiles.
+      await launch(tester, const Size(788.4, 392.7));
+      tester.view.padding = const FakeViewPadding(top: 37);
+      addTearDown(tester.view.resetPadding);
+      await tester.tap(find.byKey(const ValueKey('navigation-2')));
+      await tester.pumpAndSettle();
+      final editor = find.widgetWithText(TextField, 'Consulta SQL');
+      await tester.tap(editor);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 232);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.enterText(editor, 'SELECT * FROM usu');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byTooltip('Cambiar conexión'), findsNothing);
+      final chip = find.widgetWithText(DbmsButton, 'usuarios · Tabla');
+      expect(chip.hitTestable(), findsOneWidget);
+      expect(tester.getRect(chip).bottom, lessThanOrEqualTo(392.7 - 232));
+      expect(
+        find.widgetWithText(DbmsButton, 'Ejecutar').hitTestable(),
+        findsOneWidget,
+      );
+      expect(tester.getSize(editor).height, greaterThan(20));
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(editor).controller!.text,
+        'SELECT * FROM usuarios',
+      );
+      FocusManager.instance.primaryFocus?.unfocus();
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Cambiar conexión'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
