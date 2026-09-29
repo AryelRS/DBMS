@@ -4,10 +4,18 @@ def pushConfigFile = rootProject.file('pushwoosh.properties')
 if (pushConfigFile.exists()) pushConfigFile.withInputStream { pushConfig.load(it) }
 
 def huaweiConfigured = file('agconnect-services.json').exists()
+def pushwooshAppId = pushConfig.getProperty('appId', '')
+def pushwooshApiToken = pushConfig.getProperty('deviceApiToken', '')
+// Igual que NotificationsBridge.configured(): sin los tres datos, Pushwoosh no
+// puede recibir nada. Con la integración sin configurar, los componentes que el
+// SDK de Huawei y Pushwoosh añaden al manifiesto se dejan sin exportar y
+// desactivados (S4, S5): no hay motivo para exponerlos a otras apps.
+def pushConfigured = huaweiConfigured && !pushwooshAppId.trim().isEmpty() && !pushwooshApiToken.trim().isEmpty()
 android.defaultConfig.manifestPlaceholders += [
-    pushwooshAppId: pushConfig.getProperty('appId', ''),
-    pushwooshApiToken: pushConfig.getProperty('deviceApiToken', ''),
-    huaweiConfigured: huaweiConfigured.toString()
+    pushwooshAppId: pushwooshAppId,
+    pushwooshApiToken: pushwooshApiToken,
+    huaweiConfigured: huaweiConfigured.toString(),
+    pushConfigured: pushConfigured.toString()
 ]
 
 if (huaweiConfigured) apply plugin: 'com.huawei.agconnect'

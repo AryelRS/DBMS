@@ -35,6 +35,23 @@
         <meta-data android:name="dev.aryel.dbms.HUAWEI_CONFIGURED" android:value="${huaweiConfigured}" />
         <meta-data android:name="com.pushwoosh.allow_server_communication" android:value="false" />
         <meta-data android:name="com.pushwoosh.allow_collecting_device_data" android:value="false" />
+        <!-- S4/S5: sin appId, token de dispositivo y AppGallery configurados (pushConfigured,
+             ver notifications.gradle) estos componentes de los SDK de Huawei y Pushwoosh quedan
+             sin exportar y desactivados en el manifiesto fusionado, aunque las bibliotecas se
+             incluyan siempre para que la app compile sin la integración push. Con la configuración
+             presente vuelven a los valores originales de cada biblioteca. -->
+        <service
+            android:name="com.huawei.hms.support.api.push.service.HmsMsgService"
+            android:exported="${pushConfigured}"
+            android:enabled="${pushConfigured}"
+            tools:node="merge"
+            tools:replace="android:exported,android:enabled" />
+        <provider
+            android:name="com.pushwoosh.PushwooshSharedDataProvider"
+            android:exported="${pushConfigured}"
+            android:enabled="${pushConfigured}"
+            tools:node="merge"
+            tools:replace="android:exported,android:enabled" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
