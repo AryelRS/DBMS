@@ -12,7 +12,12 @@ El sistema principal de componentes es `shadcn_flutter` (0.0.53 resuelta en `pub
 | Desde 600 hasta menos de 840 | Riel compacto, contenido principal completo y explorador temporal. El editor y los resultados se alternan. |
 | Desde 840 | Riel y explorador persistentes; panel lateral ajustable entre 216 y 360 dp mediante `ResizablePanel`. Editor y resultados comparten el alto cuando quedan al menos 400 dp. |
 
-La altura también importa: con teclado o una ventana horizontal corta, el editor usa pestañas, el riel y el explorador se desplazan y las acciones siguen accesibles. Una ventana de 840 dp es Expanded aunque pertenezca a un dispositivo en vertical; no se detectan modelos ni diagonales físicas.
+La altura también importa: con teclado o una ventana horizontal corta, el editor usa pestañas, el riel y el explorador se desplazan y las acciones siguen accesibles.
+
+En un teléfono horizontal con el teclado abierto quedan unos 120 dp útiles, medidos en el Redmi Note 9S.
+- Se oculta la cabecera.
+- Mientras se escribe, la consola oculta su barra de herramientas y sus pestañas, y lleva «Ejecutar» a la barra de sugerencias.
+- Al cerrar el teclado vuelve todo. Una ventana de 840 dp es Expanded aunque pertenezca a un dispositivo en vertical; no se detectan modelos ni diagonales físicas.
 
 `WorkspaceShell`, `CompactWorkspace`, `MediumWorkspace` y `ExpandedWorkspace` distribuyen los mismos componentes. Un navegador interno mantiene las páginas de tablas y formularios dentro del espacio de trabajo, conservando el explorador en ancho amplio. La clave del navegador conserva SQL, resultados y ruta al cambiar de tamaño. Las páginas con cambios pendientes registran una comprobación en `WorkspaceNavigation`: cambiar de sección o conexión respeta esa confirmación.
 

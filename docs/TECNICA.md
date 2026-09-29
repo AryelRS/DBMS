@@ -66,7 +66,7 @@ Todas las respuestas llegan como `{data: …}`; los errores, como `PlatformExcep
 | `script` | `connectionId, statements[], readOnly, confirmedWrite, productionConfirmation, stopOnError, transaction, database?, schema?, pageSize, executionId` | Resultado por sentencia, `failedIndex`, `committed`, `rolledBack`, `cancelled` |
 | `exportQuery` | `connectionId, sql, format` (`csv`, `json`, `xlsx`), `parameters?, database?, schema?, maxRows, executionId` | `{exportId, rows, truncated}`; archivo en la caché privada, guardado o compartido después por `dev.aryel.dbms/files` (`saveExport`, `shareExport`, `discardExport`) |
 | `cancel` | `executionId` | Cancela la consulta, el script o la exportación en curso |
-| `metadata` | `connectionId, kind, database?, schema?, table?, filter?, limit, offset` | Bases, esquemas, tablas, columnas, índices (`indexes`) o claves foráneas (`foreign-keys`) |
+| `metadata` | `connectionId, kind, database?, schema?, table?, filter?, limit, offset` | Bases, esquemas, tablas, columnas, índices (`indexes`) o claves foráneas (`foreign-keys`, una fila por columna con `seq`, `on_update` y `on_delete`). Las columnas de PostgreSQL añaden `column_type` e `identity`, y las de MySQL/MariaDB `column_type`, `default_sql`, `collation`, `on_update` e `invisible`. Ambos motores añaden `generated`: son campos complementarios que el diseñador necesita para modificar columnas |
 | `tableTransaction` | `connectionId, table, changes[], confirmedWrite, productionConfirmation` | Cambios en una transacción con reversión íntegra |
 | `diagnostics` | `connectionId, action, sessionId?, confirmedAction, productionConfirmation` | Sesiones, bloqueos o interrupción |
 | `redis` / `mongo` / `etcd` | `connectionId, action, …` | Acciones acotadas por motor |

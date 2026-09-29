@@ -1,6 +1,6 @@
 # Estado y continuidad
 
-Última actualización: **28 de septiembre de 2026**.
+Última actualización: **29 de septiembre de 2026**.
 
 ## Objetivo y decisiones
 
@@ -16,7 +16,7 @@ Se reutiliza el motor Android mediante un puente Flutter, conservando almacenami
 | 1. Motor Android | Puente, motor, cifrado y seguridad integrados; APK compilado | Completada; integración con servidores reales en fase 5 |
 | 2. Interfaz Flutter | Catálogo, formulario, consultas y exploración en móvil/tableta | Implementada; 14 pruebas Flutter aprobadas; dispositivo físico pendiente |
 | 3. Notificaciones | Pushwoosh/HMS opcional; verificar ausencia GMS/FCM | Integración y auditoría completadas; recepción real pendiente |
-| 4. Paridad | Completar matriz, edición transaccional, SSH, diagnósticos y exportaciones | En curso: SSH, scripts SQL, edición de filas, autocompletado, diseñador de tablas y exportación completa comprobados en el teléfono con PostgreSQL y MySQL |
+| 4. Paridad | Completar matriz, edición transaccional, SSH, diagnósticos y exportaciones | En curso: SSH, scripts SQL, edición de filas, autocompletado, diseñador de tablas (incluida la modificación de columnas y las FK compuestas) y exportación completa comprobados en el teléfono con PostgreSQL y MySQL |
 | 5. Validación y distribución | Integraciones reales, dispositivos Google/Huawei, accesibilidad y firma | Pendiente |
 
 ## Registro de las sesiones del 24 y 25 de septiembre
@@ -310,13 +310,52 @@ Las capturas y registros están en `build/ui-review/` y `build/verification/` (i
 
 **Siguiente acción reproducible:** instalar el APK normal en una tablet y recorrer consultas, cambio de conexión, tabla extensa, edición pendiente, teclado y selección con ratón/stylus; registrar modelo, ancho lógico y resultado. Para repetir automáticamente la presentación en Android usar el comando de `DISENO_INTERFAZ.md` y restaurar después el APK normal.
 
+## Modificar columnas y claves foráneas compuestas (29 de septiembre)
+
+Parte de la pregunta del usuario sobre `notas.id`: el autoincremento es una propiedad de la columna, y ahora se puede cambiar desde la app.
+
+**Cambios:**
+- «Estructura» → menú de la columna → «Modificar columna», en `dfe9af1`. Cambia tipo, longitud o escala, NULL, autoincremento, valor predeterminado y comentario, con vista previa del SQL. Detalle en `ARQUITECTURA.md`.
+  - PostgreSQL: un `ALTER COLUMN` por atributo, en una transacción. Hacer autoincremental añade una identidad y `setval` continúa tras el máximo.
+  - MySQL/MariaDB: `MODIFY COLUMN` con la definición completa, conservando lo que no se cambia.
+  - Las columnas generadas no ofrecen la acción.
+- Android completa los metadatos de columnas y de FK (contrato en `TECNICA.md`).
+  - Formatos comprobados antes de programar: MySQL publica el predeterminado sin comillas, o como expresión con `\'` si es `DEFAULT_GENERATED`. MariaDB lo publica ya como SQL.
+  - `default_sql` unifica ambos. Lo prueban cuatro pruebas JUnit nuevas.
+- Claves foráneas compuestas en «Nueva tabla» y «Estructura» («Añadir columna a la clave»). La lista agrupa las filas del puente por nombre y muestra las reglas.
+
+**Defecto del rediseño encontrado en el teléfono** (`8aafb0e`). En horizontal con el teclado, en la consola:
+- el teclado deja unos 123 dp y la columna desbordaba 86 px;
+- la barra de sugerencias quedaba bajo el teclado, así que la prueba no podía tocar ninguna sugerencia.
+
+Las pruebas de widgets no lo veían: no simulaban la barra de estado ni la cabecera del shell. Se midió con una sonda temporal en el teléfono, que no se versiona: 2168×1080 px, dpr 2,75, teclado de 639 px y barra de estado de 102 px. Solución descrita en `DISENO_INTERFAZ.md`. Tras corregirlo, el editor mide 75 dp y las sugerencias y «Ejecutar» se pueden tocar. Una prueba de widgets reproduce esas medidas.
+
+**Pruebas reales adaptadas al rediseño** (`05816e2`). Las pruebas de interfaz con bases reales seguían buscando las tarjetas «Explorar», la pestaña «Consultas» y los botones Material anteriores, y fallaban por eso. La línea base, antes de adaptarlas, confirmó que todas las pruebas sin interfaz pasaban.
+
+**Prueba real**: **35/35** en el Redmi Note 9S (Android 12) con PostgreSQL 16.15, MySQL 8.4.11 y MariaDB 11.4.13.
+- En la ronda completa quedó un único fallo: «Permitir escritura» se había movido a «Opciones de consulta». Se corrigió la prueba y se repitió sola: **1/1**.
+- Modificar columnas en los tres motores:
+  - Una clave `int` sin autoincremento pasa a autoincremental, y la fila siguiente recibe `id` 6 tras los valores 1 y 5. Después se quita.
+  - PostgreSQL: `text` pasa a `varchar(40)` NOT NULL con el predeterminado `'it''s'`, y `int` pasa a `boolean` mediante `USING`.
+  - MySQL/MariaDB conservan colación `utf8mb4_bin`, predeterminado, `ON UPDATE CURRENT_TIMESTAMP(3)`, comentario y la expresión `(_utf8mb4'hola')`, comprobado con los metadatos antes y después.
+- FK compuesta `(pa, pb) → (a, b) ON DELETE CASCADE`:
+  - una fila huérfana se rechaza con «La operación rompe una clave foránea…»;
+  - el borrado en cascada funciona.
+- Interfaz sobre `public.notas.id`: «Modificar columna» → «Autoincremento» → «Aplicar» → «Confirmar». Después, «Insertar fila» omite `id` («La base genera el valor.») y la base asigna 2. Al terminar se restaura la tabla.
+- Autocompletado en horizontal con teclado (MySQL), «Nueva tabla», inserción, edición de fila y script: aprobados con el rediseño.
+- Sin contraseñas en la salida ni en logcat, 9.325 líneas tras limpiarlo.
+
+**Comprobaciones:** `flutter analyze` sin avisos; Flutter **305** pruebas; JUnit **122**, 0 fallos; APK de depuración compilado. No se cambiaron dependencias.
+
+**Siguiente acción reproducible:** `scripts/pruebas_datos.py iniciar --mariadb` y `ejecutar -d <id>`. Para probar a mano, abrir «Pruebas PostgreSQL» → `public` → `notas` → «Estructura» → menú de `id` → «Modificar columna».
+
 ## Pendientes priorizados
 
 0. Seguridad (ver `SEGURIDAD.md`): excluir componentes Huawei/Pushwoosh exportados cuando no estén configurados (S4, S5); confirmar la huella SSH en el primer uso (S6); opción `FLAG_SECURE` (S10); AAD en la bóveda con migración (S11).
 1. Próxima entrega de interfaz: administrar saltos SSH y claves, importar archivos mediante el selector nativo y seleccionar el salto desde el formulario. Reutilizar los métodos del puente existentes, sin devolver claves a Flutter; añadir pruebas de selección y conservación de credenciales. La integración inicial está terminada; no repetir su creación.
 2. Datos, siguiente entrega:
    - Probar a mano el guardado y compartir de la exportación completa y de `.sql` con el selector real de Android. `integration_test` no puede manejar el selector del sistema.
-   - Diseñador: cambiar el tipo, la nulabilidad o el valor predeterminado de una columna existente (hoy solo añadir, renombrar y eliminar), y claves foráneas compuestas.
+   - Diseñador: editar restricciones CHECK y reordenar columnas (MySQL `AFTER`); cambiar la clave primaria de una tabla existente.
    - SQL Server real para habilitar su diseñador y validar scripts y exportación.
    - Validar en el teléfono los diagnósticos y la paginación de la consola.
 3. Revisar el resto de `PARIDAD.md` con bases desechables (`scripts/pruebas_datos.py`) y registrar versión del servidor y dispositivo.
