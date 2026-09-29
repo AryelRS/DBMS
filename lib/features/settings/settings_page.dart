@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../core/app_info.dart';
+import '../../core/screen_protection.dart';
 import '../../core/workspace.dart';
 import 'ssh_page.dart';
 import '../../core/widgets.dart';
@@ -26,6 +27,27 @@ class _SettingsPageState extends State<SettingsPage> {
   String notificationStatus =
       'Comprueba el estado o activa las notificaciones para este dispositivo.';
   bool busy = false;
+  bool screenProtection = false;
+  bool screenProtectionLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    screenProtectionEnabled().then((value) {
+      if (!mounted) return;
+      setState(() {
+        screenProtection = value;
+        screenProtectionLoading = false;
+      });
+    });
+  }
+
+  Future<void> toggleScreenProtection(bool value) async {
+    setState(() => screenProtection = value);
+    final applied = await setScreenProtectionEnabled(value);
+    if (mounted && applied != value) setState(() => screenProtection = applied);
+  }
+
   Future<void> notificationAction(Future<String> Function() action) async {
     setState(() => busy = true);
     try {
@@ -167,6 +189,18 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ],
           ),
+        ),
+      ),
+      const SizedBox(height: 16),
+      Card(
+        child: SwitchListTile(
+          title: const Text('Proteger pantalla'),
+          subtitle: const Text(
+            'Oculta el contenido de la app en capturas de pantalla y en la vista de '
+            'aplicaciones recientes. Desactivada por defecto.',
+          ),
+          value: screenProtection,
+          onChanged: screenProtectionLoading ? null : toggleScreenProtection,
         ),
       ),
       const SizedBox(height: 16),
