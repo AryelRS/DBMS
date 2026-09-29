@@ -51,15 +51,16 @@ Es una migración de [Mobile DB Manager](https://github.com/CoolBanHub/mobile-db
 ## Compilar y ejecutar
 
 ```bash
-flutter pub get
-flutter analyze
-flutter test
-flutter build apk --debug          # build/app/outputs/flutter-apk/app-debug.apk
+./scripts/build.sh                 # APK debug: build/app/outputs/flutter-apk/app-debug.apk
+./scripts/build.sh release         # APK firmado: build/app/outputs/flutter-apk/app-release.apk
+./scripts/build.sh release appbundle # Bundle firmado: build/app/outputs/bundle/release/app-release.aab
 flutter run                        # en un dispositivo conectado
 ./scripts/verificar.sh             # formato, análisis, pruebas, APK, JUnit y auditoría sin Google
 ```
 
-Las compilaciones de distribución se firman con `DBMS_ANDROID_KEYSTORE`, `DBMS_ANDROID_STORE_PASSWORD`, `DBMS_ANDROID_KEY_ALIAS` y `DBMS_ANDROID_KEY_PASSWORD`. Nunca se usa la firma de depuración para publicar.
+El script resuelve dependencias y compila desde cualquier directorio; al finalizar muestra la ruta del artefacto. Usa `./scripts/build.sh --help` para consultar las opciones. No ejecuta las pruebas ni cambia la versión; la verificación completa sigue en `scripts/verificar.sh`.
+
+Las compilaciones de distribución se firman con `DBMS_ANDROID_KEYSTORE` (ruta absoluta al archivo), `DBMS_ANDROID_STORE_PASSWORD`, `DBMS_ANDROID_KEY_ALIAS` y `DBMS_ANDROID_KEY_PASSWORD`. Configúralas en el entorno antes de ejecutar `release`; el script se detiene si falta alguna o no existe el almacén. Nunca se usa la firma de depuración para publicar.
 
 ### Pruebas con bases reales
 

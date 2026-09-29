@@ -1,6 +1,14 @@
 # Estado y continuidad
 
-Última actualización: **29 de septiembre de 2026** (segunda entrega).
+Última actualización: **29 de septiembre de 2026** (script de compilación).
+
+## Script de compilación (29 de septiembre)
+
+- Añadido `scripts/build.sh`, ejecutable desde cualquier directorio: APK debug por defecto, `release` para APK firmado y `release appbundle` para AAB firmado. Resuelve dependencias y muestra la ruta del artefacto. No instala ni publica, ejecuta pruebas ni cambia la versión.
+- Release exige las cuatro variables `DBMS_ANDROID_*` de firma y un almacén existente con ruta absoluta; no muestra contraseñas. Uso documentado en README.
+- Comprobaciones: `bash -n`, ayuda desde `/tmp`, rechazo de argumentos inválidos y de release sin firma, `git diff --check`, `flutter analyze` sin incidencias, **314 pruebas Flutter aprobadas** y APK debug compilado mediante el nuevo script.
+- APK/AAB de distribución pendientes de compilación con firma configurada; esta entrega no valida instalación ni dispositivos. No se modifica el motor ni la configuración Android.
+- Siguiente acción reproducible: `./scripts/build.sh`; para distribución, configurar la firma descrita en README y ejecutar `./scripts/build.sh release`.
 
 ## Objetivo y decisiones
 
