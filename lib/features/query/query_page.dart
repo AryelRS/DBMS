@@ -17,6 +17,18 @@ import 'sql_completion.dart';
 import 'sql_metadata_cache.dart';
 import 'completion_bar.dart';
 
+/// Pie de un resultado: filas mostradas y página para una consulta, o filas
+/// afectadas para una sentencia sin columnas.
+String resultSummary(Json result, int offset) {
+  final rows = (result['rows'] as List?)?.length ?? 0;
+  if ((result['columns'] as List?)?.isEmpty ?? true) {
+    return '${result['affected_rows'] ?? 0} filas afectadas';
+  }
+  final page = offset ~/ 50 + 1;
+  if (rows == 0) return 'Sin filas · Página $page';
+  return 'Filas ${offset + 1}–${offset + rows} · Página $page';
+}
+
 class QueryPage extends StatefulWidget {
   const QueryPage({super.key, required this.workspace, this.workspaceSize});
   final Workspace workspace;
@@ -168,18 +180,23 @@ class QueryPageState extends State<QueryPage> {
     return (statementAt(statements, cursor) ?? statements.first).sql;
   }
 
-  Future<void> execute({bool next = false, bool explain = false}) async {
+  Future<void> execute({
+    bool next = false,
+    bool previous = false,
+    bool explain = false,
+  }) async {
+    final paging = next || previous;
     final connection = widget.workspace.selected;
-    if (connection == null || running || (!next && sql.text.trim().isEmpty)) {
+    if (connection == null || running || (!paging && sql.text.trim().isEmpty)) {
       return;
     }
-    if (next && executedRequest == null) return;
-    final write = (next || explain)
+    if (paging && executedRequest == null) return;
+    final write = (paging || explain)
         ? false
         : writeMode && connection['readOnly'] != true;
     PreparedSql? prepared;
     String? resolvedSql;
-    if (!next) {
+    if (!paging) {
       resolvedSql = _selectedOrCurrentSql(connection['dbType'] as String);
       if (resolvedSql == null || resolvedSql.isEmpty) return;
       try {
@@ -189,7 +206,7 @@ class QueryPageState extends State<QueryPage> {
         return;
       }
     }
-    final request = next
+    final request = paging
         ? Map<String, dynamic>.from(executedRequest!)
         : <String, dynamic>{
             'connectionId': connection['id'],
@@ -227,13 +244,17 @@ class QueryPageState extends State<QueryPage> {
       return;
     }
     final requestGeneration = ++generation;
-    final targetOffset = next ? offset + 50 : 0;
+    final targetOffset = next
+        ? offset + 50
+        : previous
+        ? (offset - 50).clamp(0, offset)
+        : 0;
     executionId = DateTime.now().microsecondsSinceEpoch.toString();
     request.addAll({'executionId': executionId, 'offset': targetOffset});
     setState(() {
       running = true;
       error = null;
-      if (!next) {
+      if (!paging) {
         result = null;
         scriptResult = null;
         scriptStatements = null;
@@ -268,7 +289,7 @@ class QueryPageState extends State<QueryPage> {
         });
       }
     } finally {
-      if (!next && !explain) {
+      if (!paging && !explain) {
         try {
           await widget.workspace.record({
             'connectionId': request['connectionId'],
@@ -1434,7 +1455,7 @@ class QueryPageState extends State<QueryPage> {
                           vertical: 8,
                         ),
                         child: Text(
-                          '${result!['affected_rows'] ?? 0} filas afectadas · Página ${offset ~/ 50 + 1}',
+                          resultSummary(result!, offset),
                           style: TextStyle(
                             fontSize: 12,
                             color: Theme.of(
@@ -1443,27 +1464,40 @@ class QueryPageState extends State<QueryPage> {
                           ),
                         ),
                       ),
-                      if (result!['truncated'] == true)
+                      if (result!['limit_reached'] == true)
                         const Padding(
                           padding: EdgeInsets.symmetric(
                             horizontal: 12,
                             vertical: 8,
                           ),
                           child: Text(
-                            'El resultado alcanzó el límite de filas de esta página.',
+                            'Hay más filas de las que se pueden recorrer por páginas. '
+                            'Usa «Exportar todo el resultado» para obtenerlas todas.',
                           ),
                         ),
-                      if (result!['has_more'] == true && !writeMode)
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: DbmsButton(
-                              onPressed: running
-                                  ? null
-                                  : () => execute(next: true),
-                              child: const Text('Siguiente página'),
-                            ),
+                      if (!writeMode &&
+                          (offset > 0 || result!['has_more'] == true))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Wrap(
+                            alignment: WrapAlignment.end,
+                            spacing: 8,
+                            children: [
+                              if (offset > 0)
+                                DbmsButton(
+                                  onPressed: running
+                                      ? null
+                                      : () => execute(previous: true),
+                                  child: const Text('Página anterior'),
+                                ),
+                              if (result!['has_more'] == true)
+                                DbmsButton(
+                                  onPressed: running
+                                      ? null
+                                      : () => execute(next: true),
+                                  child: const Text('Siguiente página'),
+                                ),
+                            ],
                           ),
                         ),
                     ],

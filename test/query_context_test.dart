@@ -26,6 +26,25 @@ class QueryGateway implements DatabaseGateway {
   };
 }
 
+class PagingGateway extends QueryGateway {
+  bool limitReached = false;
+  @override
+  Future<dynamic> call(String method, [Json arguments = const {}]) async {
+    calls.add((method, Map.of(arguments)));
+    if (method != 'query') return {'ok': true};
+    final offset = arguments['offset'] as int;
+    return {
+      'columns': ['n'],
+      'rows': [
+        [offset + 1],
+        [offset + 2],
+      ],
+      'has_more': !limitReached,
+      'limit_reached': limitReached,
+    };
+  }
+}
+
 void main() {
   Future<Workspace> launch(WidgetTester tester, QueryGateway gateway) async {
     tester.view.physicalSize = const Size(1100, 1100);
@@ -114,6 +133,62 @@ void main() {
       expect(request['offset'], 50);
     },
   );
+
+  testWidgets(
+    'página anterior vuelve atrás, el pie muestra el rango y el límite remite a exportar',
+    (tester) async {
+      final gateway = PagingGateway();
+      await launch(tester, gateway);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Consulta SQL'),
+        'SELECT n FROM t',
+      );
+      await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Filas 1–2 · Página 1'), findsOneWidget);
+      expect(find.text('Página anterior'), findsNothing);
+      for (var page = 2; page <= 3; page++) {
+        await tester.ensureVisible(find.text('Siguiente página'));
+        await tester.tap(find.text('Siguiente página'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Filas 101–102 · Página 3'), findsOneWidget);
+      await tester.ensureVisible(find.text('Página anterior'));
+      await tester.tap(find.text('Página anterior'));
+      await tester.pumpAndSettle();
+      final offsets = gateway.calls
+          .where((call) => call.$1 == 'query')
+          .map((call) => call.$2['offset'])
+          .toList();
+      expect(offsets, [0, 50, 100, 50]);
+      expect(find.text('Filas 51–52 · Página 2'), findsOneWidget);
+
+      gateway.limitReached = true;
+      await tester.ensureVisible(find.text('Siguiente página'));
+      await tester.tap(find.text('Siguiente página'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Exportar todo el resultado»'),
+        findsOneWidget,
+      );
+      expect(find.text('Siguiente página'), findsNothing);
+      expect(find.text('Página anterior'), findsOneWidget);
+    },
+  );
+
+  test('el pie distingue filas de consulta y filas afectadas', () {
+    expect(
+      resultSummary({'columns': [], 'rows': [], 'affected_rows': 3}, 0),
+      '3 filas afectadas',
+    );
+    expect(
+      resultSummary({
+        'columns': ['a'],
+        'rows': [],
+      }, 0),
+      'Sin filas · Página 1',
+    );
+  });
 
   testWidgets(
     'confirmación en 320 px con teclado y texto grande permite cancelar',

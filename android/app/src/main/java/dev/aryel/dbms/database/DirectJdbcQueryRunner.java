@@ -1,5 +1,6 @@
 /* Adaptado para DBMS Flutter el 24-09-2026 a partir de Mobile DB Manager.
- * Cambios: puente Flutter, mensajes en español y ajustes de seguridad/compatibilidad.
+ * Cambios: puente Flutter, mensajes en español, ajustes de seguridad/compatibilidad y
+ * paginación de la consola hasta MAX_OFFSET filas.
  * Procedencia y licencia Apache-2.0: véanse NOTICE y LICENSE en la raíz.
  */
 package dev.aryel.dbms.database;
@@ -22,7 +23,12 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 final class DirectJdbcQueryRunner {
-    private static final int MAX_ROWS = 501;
+    /**
+     * Última fila navegable por páginas. Sin cursor en el servidor, cada página
+     * lee y descarta las anteriores; más allá se usa la exportación completa.
+     */
+    static final int MAX_OFFSET = 10_000;
+    static final int MAX_PAGE_SIZE = 500;
 
     private final Map<String, Statement> runningStatements = new ConcurrentHashMap<>();
     private final DirectJdbcConnectionPool pool;
@@ -39,8 +45,9 @@ final class DirectJdbcQueryRunner {
     BridgeObject execute(JSONObject config, String database, String schema, String sql,
                      String executionId, int offset, int pageSize, boolean readOnly,
                      JSONArray parameters) throws Exception {
-        offset = Math.max(0, Math.min(500, offset));
-        pageSize = Math.max(1, Math.min(500, pageSize));
+        offset = Math.max(0, Math.min(MAX_OFFSET, offset));
+        pageSize = Math.max(1, Math.min(MAX_PAGE_SIZE, pageSize));
+        int lastRow = Math.min(offset + pageSize, MAX_OFFSET);
         long started = System.nanoTime();
         boolean applySchema = "postgres".equals(config.optString("dbType"))
                 && schema != null && !schema.trim().isEmpty();
@@ -52,7 +59,8 @@ final class DirectJdbcQueryRunner {
             try (Statement statement = parameters == null ? connection.createStatement()
                     : connection.prepareStatement(sql)) {
                 statement.setQueryTimeout(Math.max(1, config.optInt("queryTimeoutSecs", 60)));
-                statement.setMaxRows(Math.min(MAX_ROWS, Math.max(1, offset + pageSize + 1)));
+                // Una fila más que la página basta para saber si hay otra.
+                statement.setMaxRows(lastRow + 1);
                 if (executionId != null && !executionId.isEmpty()) runningStatements.put(executionId, statement);
                 boolean hasRows;
                 if (parameters == null) {
@@ -65,6 +73,7 @@ final class DirectJdbcQueryRunner {
                 BridgeArray rows = new BridgeArray();
                 int affected = 0;
                 boolean hasMore = false;
+                boolean limitReached = false;
                 if (hasRows) {
                     try (ResultSet result = statement.getResultSet()) {
                         ResultSetMetaData metadata = result.getMetaData();
@@ -74,8 +83,10 @@ final class DirectJdbcQueryRunner {
                         int rowIndex = 0;
                         while (result.next()) {
                             if (rowIndex++ < offset) continue;
-                            if (rows.length() >= pageSize) {
-                                hasMore = true;
+                            if (offset + rows.length() >= lastRow) {
+                                // Hay más filas: otra página o, tras MAX_OFFSET, la exportación.
+                                if (lastRow >= MAX_OFFSET) limitReached = true;
+                                else hasMore = true;
                                 break;
                             }
                             BridgeArray row = new BridgeArray();
@@ -93,8 +104,10 @@ final class DirectJdbcQueryRunner {
                         .put("rows", rows)
                         .put("affected_rows", affected)
                         .put("execution_time_ms", (System.nanoTime() - started) / 1_000_000)
-                        .put("truncated", hasMore)
-                        .put("has_more", hasMore);
+                        .put("truncated", hasMore || limitReached)
+                        .put("has_more", hasMore)
+                        .put("limit_reached", limitReached)
+                        .put("offset", offset);
             } finally {
                 if (executionId != null) runningStatements.remove(executionId);
                 // El search_path modificado no debe filtrarse a otra petición que reutilice
