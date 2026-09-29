@@ -874,28 +874,6 @@ class _ForeignKeysTab extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 8),
-                      DropdownButtonFormField<String>(
-                        initialValue: columnNames.contains(fk.column)
-                            ? fk.column
-                            : null,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Columna de esta tabla',
-                        ),
-                        items: columnNames
-                            .map(
-                              (column) => DropdownMenuItem(
-                                value: column,
-                                child: Text(column),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (selected) {
-                          fk.column = selected ?? '';
-                          onChanged();
-                        },
-                      ),
-                      const SizedBox(height: 8),
                       TextFormField(
                         initialValue: fk.referenceSchema,
                         autocorrect: false,
@@ -931,53 +909,40 @@ class _ForeignKeysTab extends StatelessWidget {
                               .toList(),
                           onChanged: (selected) {
                             fk.referenceTable = selected ?? '';
-                            fk.referenceColumn = '';
+                            fk.clearReferenceColumns();
                             onChanged();
                             if (selected != null) {
                               ensureReferenceColumns(selected);
                             }
                           },
                         ),
-                      const SizedBox(height: 8),
                       if (loadingReferenceColumns.contains(fk.referenceTable))
-                        const LinearProgressIndicator()
-                      else if (referenceColumns.isNotEmpty)
-                        DropdownButtonFormField<String>(
-                          initialValue:
-                              referenceColumns.contains(fk.referenceColumn)
-                              ? fk.referenceColumn
-                              : null,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Columna referenciada',
-                          ),
-                          items: referenceColumns
-                              .map(
-                                (column) => DropdownMenuItem(
-                                  value: column,
-                                  child: Text(column),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (selected) {
-                            fk.referenceColumn = selected ?? '';
-                            onChanged();
-                          },
-                        )
-                      else
-                        TextFormField(
-                          initialValue: fk.referenceColumn,
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          decoration: const InputDecoration(
-                            labelText: 'Columna referenciada',
-                            helperText: 'Elige la tabla para ver sus columnas.',
-                          ),
-                          onChanged: (text) {
-                            fk.referenceColumn = text;
-                            onChanged();
-                          },
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: LinearProgressIndicator(),
                         ),
+                      for (var pair = 0; pair < fk.columns.length; pair++)
+                        _ForeignKeyPairFields(
+                          key: ValueKey(
+                            '$pair-${fk.columns.length}-${fk.referenceTable}',
+                          ),
+                          foreignKey: fk,
+                          index: pair,
+                          columnNames: columnNames,
+                          referenceColumns: referenceColumns,
+                          onChanged: onChanged,
+                        ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            fk.addPair();
+                            onChanged();
+                          },
+                          icon: const Icon(Icons.add),
+                          label: const Text('Añadir columna a la clave'),
+                        ),
+                      ),
                       const SizedBox(height: 8),
                       DropdownButtonFormField<String>(
                         initialValue: fk.onDelete,
@@ -1158,4 +1123,103 @@ class _PreviewTab extends StatelessWidget {
           ),
     ],
   );
+}
+
+/// Un par «columna de esta tabla → columna referenciada» de una clave
+/// foránea del diseñador; las claves compuestas tienen varios.
+class _ForeignKeyPairFields extends StatelessWidget {
+  const _ForeignKeyPairFields({
+    super.key,
+    required this.foreignKey,
+    required this.index,
+    required this.columnNames,
+    required this.referenceColumns,
+    required this.onChanged,
+  });
+  final ForeignKeyDraft foreignKey;
+  final int index;
+  final List<String> columnNames;
+  final List<String> referenceColumns;
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final fk = foreignKey;
+    final suffix = fk.columns.length > 1 ? ' (${index + 1})' : '';
+    final local = fk.columns[index];
+    final reference = fk.referenceColumns[index];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                initialValue: columnNames.contains(local) ? local : null,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: 'Columna de esta tabla$suffix',
+                ),
+                items: columnNames
+                    .map(
+                      (column) =>
+                          DropdownMenuItem(value: column, child: Text(column)),
+                    )
+                    .toList(),
+                onChanged: (selected) {
+                  fk.columns[index] = selected ?? '';
+                  onChanged();
+                },
+              ),
+            ),
+            if (fk.columns.length > 1)
+              IconButton(
+                tooltip: 'Quitar columna ${index + 1} de la clave',
+                onPressed: () {
+                  fk.removePair(index);
+                  onChanged();
+                },
+                icon: const Icon(Icons.remove_circle_outline),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (referenceColumns.isNotEmpty)
+          DropdownButtonFormField<String>(
+            initialValue: referenceColumns.contains(reference)
+                ? reference
+                : null,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Columna referenciada$suffix',
+            ),
+            items: referenceColumns
+                .map(
+                  (column) =>
+                      DropdownMenuItem(value: column, child: Text(column)),
+                )
+                .toList(),
+            onChanged: (selected) {
+              fk.referenceColumns[index] = selected ?? '';
+              onChanged();
+            },
+          )
+        else
+          TextFormField(
+            initialValue: reference,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: 'Columna referenciada$suffix',
+              helperText: 'Elige la tabla para ver sus columnas.',
+            ),
+            onChanged: (text) {
+              fk.referenceColumns[index] = text;
+              onChanged();
+            },
+          ),
+      ],
+    );
+  }
 }

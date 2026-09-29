@@ -1,5 +1,6 @@
 /* Adaptado para DBMS Flutter el 24-09-2026 a partir de Mobile DB Manager.
- * Cambios: puente Flutter, mensajes en español y ajustes de seguridad/compatibilidad.
+ * Cambios: puente Flutter, mensajes en español, ajustes de seguridad/compatibilidad y detalle
+ * de columnas y claves foráneas para el diseñador de tablas.
  * Procedencia y licencia Apache-2.0: véanse NOTICE y LICENSE en la raíz.
  */
 package dev.aryel.dbms.database;
@@ -85,6 +86,7 @@ final class DirectJdbcMetadata {
                                     .put("comment", DirectJson.nullable(rows.getString("REMARKS"))));
                         }
                     }
+                    DirectJdbcColumnDetails.enrich(connection, config.optString("dbType"), database, schema, table, values);
                     return values;
                 case "indexes":
                     try (ResultSet rows = meta.getIndexInfo(
@@ -117,7 +119,10 @@ final class DirectJdbcMetadata {
                                 .put("column", rows.getString("FKCOLUMN_NAME"))
                                 .put("ref_schema", DirectJson.nullable(rows.getString("PKTABLE_SCHEM")))
                                 .put("ref_table", rows.getString("PKTABLE_NAME"))
-                                .put("ref_column", rows.getString("PKCOLUMN_NAME")));
+                                .put("ref_column", rows.getString("PKCOLUMN_NAME"))
+                                .put("seq", rows.getInt("KEY_SEQ"))
+                                .put("on_update", DirectJdbcColumnDetails.referentialRule(rows.getInt("UPDATE_RULE")))
+                                .put("on_delete", DirectJdbcColumnDetails.referentialRule(rows.getInt("DELETE_RULE"))));
                     }
                     return values;
                 case "objects":

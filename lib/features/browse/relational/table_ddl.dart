@@ -133,15 +133,142 @@ class IndexDraft {
   List<String> columns = [];
 }
 
-/// Borrador de una clave foránea (nueva o de una tabla existente).
+/// Borrador de una clave foránea (nueva o de una tabla existente). Una clave
+/// compuesta tiene varios pares: `columns[i]` referencia `referenceColumns[i]`.
 class ForeignKeyDraft {
   String name = '';
-  String column = '';
+  final List<String> columns = [''];
   String referenceSchema = '';
   String referenceTable = '';
-  String referenceColumn = '';
+  final List<String> referenceColumns = [''];
   String onUpdate = '';
   String onDelete = '';
+
+  /// Primer par, para claves de una sola columna.
+  String get column => columns.first;
+  set column(String value) => columns[0] = value;
+  String get referenceColumn => referenceColumns.first;
+  set referenceColumn(String value) => referenceColumns[0] = value;
+
+  void addPair() {
+    columns.add('');
+    referenceColumns.add('');
+  }
+
+  void removePair(int index) {
+    if (columns.length <= 1) return;
+    columns.removeAt(index);
+    referenceColumns.removeAt(index);
+  }
+
+  /// Al cambiar de tabla referenciada, las columnas elegidas dejan de valer.
+  void clearReferenceColumns() {
+    for (var i = 0; i < referenceColumns.length; i++) {
+      referenceColumns[i] = '';
+    }
+  }
+}
+
+/// Valida los campos de una clave foránea: nombre, tabla, pares completos,
+/// columnas sin repetir y, si se indican, existentes en la tabla.
+List<String> validateForeignKeyDraft(
+  ForeignKeyDraft fk, {
+  required String label,
+  Set<String>? tableColumns,
+}) {
+  final errors = <String>[];
+  final pairsComplete = List.generate(
+    fk.columns.length,
+    (i) =>
+        fk.columns[i].trim().isNotEmpty &&
+        fk.referenceColumns[i].trim().isNotEmpty,
+  ).every((complete) => complete);
+  if (fk.name.trim().isEmpty ||
+      fk.referenceTable.trim().isEmpty ||
+      !pairsComplete) {
+    errors.add(
+      '$label: completa nombre, columna, tabla referenciada y columna referenciada.',
+    );
+  }
+  bool repeated(List<String> values) {
+    final names = values
+        .map((value) => value.trim().toLowerCase())
+        .where((value) => value.isNotEmpty)
+        .toList();
+    return names.toSet().length != names.length;
+  }
+
+  if (repeated(fk.columns)) {
+    errors.add('$label: una columna no puede repetirse en la clave.');
+  }
+  if (repeated(fk.referenceColumns)) {
+    errors.add('$label: una columna referenciada no puede repetirse.');
+  }
+  if (tableColumns != null) {
+    for (final column in fk.columns) {
+      if (column.trim().isNotEmpty &&
+          !tableColumns.contains(column.trim().toLowerCase())) {
+        errors.add('$label: la columna «$column» no existe en la tabla.');
+      }
+    }
+  }
+  return errors;
+}
+
+/// Clave foránea leída de los metadatos, con sus columnas en orden. El
+/// puente devuelve una fila por columna (`seq`); aquí se agrupan por nombre.
+class ForeignKeyInfo {
+  ForeignKeyInfo({
+    required this.name,
+    required this.refSchema,
+    required this.refTable,
+    required this.onUpdate,
+    required this.onDelete,
+  });
+  final String name, refSchema, refTable, onUpdate, onDelete;
+  final List<String> columns = [];
+  final List<String> refColumns = [];
+
+  String get targetLabel =>
+      [refSchema, refTable].where((value) => value.isNotEmpty).join('.');
+
+  String get summary {
+    final actions = [
+      if (onDelete.isNotEmpty && onDelete != 'NO ACTION') 'ON DELETE $onDelete',
+      if (onUpdate.isNotEmpty && onUpdate != 'NO ACTION') 'ON UPDATE $onUpdate',
+    ];
+    return '${columns.join(', ')} → $targetLabel (${refColumns.join(', ')})'
+        '${actions.isEmpty ? '' : ' · ${actions.join(' · ')}'}';
+  }
+}
+
+List<ForeignKeyInfo> groupForeignKeys(List<Json> rows) {
+  final sorted = [...rows]
+    ..sort(
+      (a, b) => ((a['seq'] as num?) ?? 0).compareTo((b['seq'] as num?) ?? 0),
+    );
+  final byName = <String, ForeignKeyInfo>{};
+  for (final row in sorted) {
+    final key = byName.putIfAbsent(
+      '${row['name'] ?? ''}',
+      () => ForeignKeyInfo(
+        name: '${row['name'] ?? ''}',
+        refSchema: '${row['ref_schema'] ?? ''}',
+        refTable: '${row['ref_table'] ?? ''}',
+        onUpdate: '${row['on_update'] ?? ''}',
+        onDelete: '${row['on_delete'] ?? ''}',
+      ),
+    );
+    key.columns.add('${row['column'] ?? ''}');
+    key.refColumns.add('${row['ref_column'] ?? ''}');
+  }
+  // Conserva el orden en que el servidor listó las claves.
+  final order = <String>[];
+  for (final row in rows) {
+    final name = '${row['name'] ?? ''}';
+    if (!order.contains(name)) order.add(name);
+  }
+  return [for (final name in order) byName[name]!];
 }
 
 /// Borrador completo de `CREATE TABLE`.
@@ -318,20 +445,9 @@ List<String> validateCreateTableDraft(CreateTableDraft draft, String type) {
     final label = trimmed.isEmpty
         ? 'La clave foránea ${i + 1}'
         : 'La clave foránea «$trimmed»';
-    if ([
-      fk.name,
-      fk.column,
-      fk.referenceTable,
-      fk.referenceColumn,
-    ].any((value) => value.trim().isEmpty)) {
-      errors.add(
-        '$label: completa nombre, columna, tabla referenciada y columna referenciada.',
-      );
-    }
-    if (fk.column.trim().isNotEmpty &&
-        !columnNames.contains(fk.column.trim().toLowerCase())) {
-      errors.add('$label: la columna «${fk.column}» no existe en la tabla.');
-    }
+    errors.addAll(
+      validateForeignKeyDraft(fk, label: label, tableColumns: columnNames),
+    );
     if (trimmed.isNotEmpty) {
       final key = trimmed.toLowerCase();
       if (objectNames.contains(key)) {
@@ -424,13 +540,16 @@ String _columnDefinition(ColumnDraft column, String type) {
 
 String _foreignKeyDefinition(ForeignKeyDraft fk, String type) {
   final name = quoteTableIdentifier(fk.name.trim(), type);
-  final column = quoteTableIdentifier(fk.column.trim(), type);
+  String columnList(List<String> names) => names
+      .map((column) => quoteTableIdentifier(column.trim(), type))
+      .join(', ');
+  final column = columnList(fk.columns);
   final target = qualifiedTableName(
     type,
     fk.referenceSchema.trim(),
     fk.referenceTable.trim(),
   );
-  final refColumn = quoteTableIdentifier(fk.referenceColumn.trim(), type);
+  final refColumn = columnList(fk.referenceColumns);
   final actions = [
     if (fk.onDelete.isNotEmpty) 'ON DELETE ${fk.onDelete}',
     if (fk.onUpdate.isNotEmpty) 'ON UPDATE ${fk.onUpdate}',
@@ -542,6 +661,261 @@ List<String> buildAddColumnStatements({
   return statements;
 }
 
+/// Estado actual de una columna existente, tal como lo publican los
+/// metadatos (`columns`) enriquecidos por el puente con `column_type` y, según
+/// el motor, identidad (PostgreSQL) o `default_sql`, colación, `ON UPDATE` e
+/// invisibilidad (MySQL/MariaDB).
+class ExistingColumn {
+  ExistingColumn.fromMetadata(Json column)
+    : name = '${column['name'] ?? ''}',
+      columnType = '${column['column_type'] ?? ''}',
+      nullable = column['is_nullable'] == true,
+      primaryKey = column['is_primary_key'] == true,
+      autoIncrement = columnAutoGenerates(column),
+      identity = '${column['identity'] ?? ''}',
+      rawDefault = '${column['column_default'] ?? ''}',
+      defaultSql = column['default_sql'] as String?,
+      collation = '${column['collation'] ?? ''}',
+      onUpdate = '${column['on_update'] ?? ''}',
+      invisible = column['invisible'] == true,
+      generated = column['generated'] == true,
+      comment = '${column['comment'] ?? ''}';
+
+  final String name, columnType, identity, rawDefault, collation, onUpdate;
+  final String comment;
+  final String? defaultSql;
+  final bool nullable, primaryKey, autoIncrement, invisible, generated;
+
+  /// Valor predeterminado visible, sin contar la secuencia de un autoincremento.
+  String defaultLabel(String type) {
+    if (type == 'mysql') {
+      final value = defaultSql ?? '';
+      return value.toUpperCase() == 'NULL' ? '' : value;
+    }
+    return autoIncrement ? '' : rawDefault;
+  }
+}
+
+/// Se puede modificar si el puente aportó el tipo completo y no es una
+/// columna generada (su definición es una expresión: se cambia en consola).
+bool canModifyColumn(Json column, String type) =>
+    supportsTableDesigner(type) &&
+    '${column['column_type'] ?? ''}'.isNotEmpty &&
+    column['generated'] != true;
+
+/// Borrador de cambios para una columna existente. Usa [ColumnDraft]:
+/// `dataType` vacío conserva el tipo actual y `defaultMode == 'keep'`, el
+/// valor predeterminado actual.
+ColumnDraft columnChangeDraft(ExistingColumn column) => ColumnDraft()
+  ..name = column.name
+  ..nullable = column.nullable
+  ..primaryKey = column.primaryKey
+  ..autoIncrement = column.autoIncrement
+  ..defaultMode = 'keep'
+  ..comment = column.comment;
+
+final _integerColumnType = RegExp(
+  r'^((tiny|small|medium|big)?int(eger)?|int[248]|(small|big)?serial)\b',
+  caseSensitive: false,
+);
+final _textualColumnType = RegExp(
+  r'^(var)?char|^(tiny|medium|long)?text|^enum|^set\b',
+  caseSensitive: false,
+);
+final _mysqlParenthesizedDefault = RegExp(
+  r'^((tiny|medium|long)?(text|blob)|json|geometry)\b',
+  caseSensitive: false,
+);
+final _temporalColumnType = RegExp(
+  r'^(datetime|timestamp)\b',
+  caseSensitive: false,
+);
+
+String _effectiveType(
+  ExistingColumn original,
+  ColumnDraft draft,
+  String type,
+) => draft.dataType.trim().isEmpty
+    ? original.columnType
+    : _columnType(draft, type);
+
+/// Errores del borrador de cambios, o `No hay cambios.` si coincide con la
+/// columna actual. Comprueba tipo, longitud, autoincremento, NULL en clave
+/// primaria y valor predeterminado.
+List<String> validateColumnChange(
+  ExistingColumn original,
+  ColumnDraft draft,
+  String type,
+) {
+  final errors = <String>[];
+  final tag = 'La columna «${original.name}»';
+  if (original.generated) {
+    errors.add('$tag es generada: modifícala desde la consola.');
+    return errors;
+  }
+  if (draft.dataType.trim().isNotEmpty) {
+    final copy = ColumnDraft(dataType: draft.dataType)
+      ..name = original.name
+      ..length = draft.length
+      ..scale = draft.scale;
+    errors.addAll(validateColumnDraft(copy, type, label: tag));
+  } else if (draft.length.trim().isNotEmpty || draft.scale.trim().isNotEmpty) {
+    errors.add('$tag: elige un tipo para cambiar la longitud o la escala.');
+  }
+  final effective = _effectiveType(original, draft, type);
+  if (draft.autoIncrement && !_integerColumnType.hasMatch(effective)) {
+    errors.add('$tag: solo una columna entera admite autoincremento.');
+  }
+  if (draft.autoIncrement && draft.nullable) {
+    errors.add('$tag: una columna autoincremental no admite NULL.');
+  }
+  if (draft.primaryKey && draft.nullable) {
+    errors.add('$tag: la clave primaria no admite NULL.');
+  }
+  final setsDefault =
+      draft.defaultMode == 'literal' || draft.defaultMode == 'expression';
+  final keepsPlainDefault =
+      draft.defaultMode == 'keep' &&
+      original.defaultLabel(type).isNotEmpty &&
+      !original.autoIncrement;
+  if (draft.autoIncrement && (setsDefault || keepsPlainDefault)) {
+    errors.add(
+      '$tag: una columna autoincremental no admite valor predeterminado; elige «Ninguno».',
+    );
+  }
+  if (setsDefault) {
+    final copy = ColumnDraft(dataType: 'TEXT')
+      ..name = original.name
+      ..defaultMode = draft.defaultMode
+      ..defaultLiteralType = draft.defaultLiteralType
+      ..defaultValue = draft.defaultValue;
+    errors.addAll(validateColumnDraft(copy, type, label: tag));
+  }
+  if (draft.comment.contains('\u0000')) {
+    errors.add('$tag: el comentario no es válido.');
+  }
+  if (errors.isEmpty && !_columnChanged(original, draft, type)) {
+    errors.add('No hay cambios.');
+  }
+  return errors.toSet().toList();
+}
+
+bool _columnChanged(ExistingColumn original, ColumnDraft draft, String type) =>
+    draft.dataType.trim().isNotEmpty ||
+    draft.nullable != original.nullable ||
+    draft.autoIncrement != original.autoIncrement ||
+    (draft.defaultMode == 'none' && original.defaultLabel(type).isNotEmpty) ||
+    draft.defaultMode == 'literal' ||
+    draft.defaultMode == 'expression' ||
+    draft.comment.trim() != original.comment.trim();
+
+/// Sentencias para modificar una columna existente.
+///
+/// PostgreSQL usa `ALTER COLUMN` por atributo (el script corre en una
+/// transacción). Al hacerla autoincremental añade una identidad y sitúa la
+/// secuencia tras el máximo actual para que las filas nuevas no choquen con
+/// las existentes.
+///
+/// MySQL/MariaDB exige `MODIFY COLUMN` con la definición completa: se
+/// conservan el tipo exacto, la colación, el valor predeterminado,
+/// `ON UPDATE`, la invisibilidad y el comentario que no se cambien.
+List<String> buildModifyColumnStatements({
+  required String type,
+  required String schema,
+  required String table,
+  required ExistingColumn original,
+  required ColumnDraft draft,
+}) {
+  if (!supportsTableDesigner(type)) {
+    throw const DatabaseException(
+      'Este motor no admite todavía el diseñador visual de tablas.',
+    );
+  }
+  final errors = validateColumnChange(original, draft, type);
+  if (errors.isNotEmpty) throw DatabaseException(errors.join(' '));
+  final target = qualifiedTableName(type, schema, table);
+  final column = quoteTableIdentifier(original.name, type);
+  final newType = draft.dataType.trim().isEmpty
+      ? null
+      : _columnType(draft, type);
+  final defaultClause =
+      draft.defaultMode == 'literal' || draft.defaultMode == 'expression'
+      ? _defaultClause(draft, type)
+      : null;
+  if (type == 'mysql') {
+    final effective = newType ?? original.columnType;
+    final parts = <String>[column, effective];
+    if (original.collation.isNotEmpty &&
+        _textualColumnType.hasMatch(effective)) {
+      parts.add('COLLATE ${original.collation}');
+    }
+    parts.add(draft.nullable ? 'NULL' : 'NOT NULL');
+    if (draft.defaultMode == 'keep') {
+      final kept = original.defaultSql;
+      final keptNull = kept?.toUpperCase() == 'NULL';
+      if (kept != null && !(keptNull && !draft.nullable)) {
+        parts.add('DEFAULT $kept');
+      }
+    } else if (defaultClause != null && defaultClause.isNotEmpty) {
+      final wrap =
+          draft.defaultMode == 'literal' &&
+          _mysqlParenthesizedDefault.hasMatch(effective);
+      parts.add(wrap ? 'DEFAULT ($defaultClause)' : 'DEFAULT $defaultClause');
+    }
+    if (original.onUpdate.isNotEmpty &&
+        _temporalColumnType.hasMatch(effective)) {
+      parts.add('ON UPDATE ${original.onUpdate}');
+    }
+    if (draft.autoIncrement) parts.add('AUTO_INCREMENT');
+    if (original.invisible) parts.add('INVISIBLE');
+    if (draft.comment.trim().isNotEmpty) {
+      parts.add('COMMENT ${sqlTextLiteral(draft.comment.trim(), type)}');
+    }
+    return ['ALTER TABLE $target MODIFY COLUMN ${parts.join(' ')}'];
+  }
+  String alter(String action) =>
+      'ALTER TABLE $target ALTER COLUMN $column $action';
+  final statements = <String>[];
+  final removesAuto = original.autoIncrement && !draft.autoIncrement;
+  final addsAuto = !original.autoIncrement && draft.autoIncrement;
+  if (removesAuto) {
+    statements.add(
+      alter(original.identity.isNotEmpty ? 'DROP IDENTITY' : 'DROP DEFAULT'),
+    );
+  }
+  final hasPlainDefault =
+      original.rawDefault.isNotEmpty && !original.autoIncrement;
+  if (hasPlainDefault && (draft.defaultMode != 'keep' || addsAuto)) {
+    statements.add(alter('DROP DEFAULT'));
+  }
+  if (newType != null) {
+    statements.add(alter('TYPE $newType USING $column::$newType'));
+  }
+  if (draft.nullable != original.nullable) {
+    statements.add(alter(draft.nullable ? 'DROP NOT NULL' : 'SET NOT NULL'));
+  }
+  if (addsAuto) {
+    statements
+      ..add(alter('ADD GENERATED BY DEFAULT AS IDENTITY'))
+      ..add(
+        'SELECT setval(pg_get_serial_sequence('
+        '${sqlTextLiteral(target, type)}, ${sqlTextLiteral(original.name, type)}), '
+        'COALESCE((SELECT MAX($column) FROM $target), 0) + 1, false)',
+      );
+  }
+  if (defaultClause != null && defaultClause.isNotEmpty) {
+    statements.add(alter('SET DEFAULT $defaultClause'));
+  }
+  if (draft.comment.trim() != original.comment.trim()) {
+    final comment = draft.comment.trim();
+    statements.add(
+      'COMMENT ON COLUMN $target.$column IS '
+      '${comment.isEmpty ? 'NULL' : sqlTextLiteral(comment, type)}',
+    );
+  }
+  return statements;
+}
+
 /// `ALTER TABLE ... RENAME COLUMN old TO new` (compatible con PostgreSQL 16,
 /// MySQL 8.4 y MariaDB 11).
 String buildRenameColumnStatement({
@@ -606,6 +980,8 @@ String buildAddForeignKeyStatement({
   required String table,
   required ForeignKeyDraft foreignKey,
 }) {
+  final errors = validateForeignKeyDraft(foreignKey, label: 'La clave foránea');
+  if (errors.isNotEmpty) throw DatabaseException(errors.join(' '));
   final target = qualifiedTableName(type, schema, table);
   return 'ALTER TABLE $target ADD ${_foreignKeyDefinition(foreignKey, type)}';
 }

@@ -62,12 +62,14 @@ class TableGateway implements DatabaseGateway {
         {
           'name': 'nombre',
           'data_type': 'text',
+          'column_type': 'text',
           'is_primary_key': false,
           'is_nullable': true,
         },
         {
           'name': 'monto',
           'data_type': 'numeric',
+          'column_type': 'numeric',
           'is_primary_key': false,
           'is_nullable': false,
         },
@@ -617,7 +619,7 @@ void main() {
       );
       expect(find.text('idx_nombre'), findsOneWidget);
       expect(find.text('fk_nombre'), findsOneWidget);
-      expect(find.textContaining('nombre → public.otra.id'), findsOneWidget);
+      expect(find.textContaining('nombre → public.otra (id)'), findsOneWidget);
     },
   );
 
@@ -967,6 +969,132 @@ void main() {
             'FOREIGN KEY ("id") REFERENCES "public"."otra" ("id")',
       ]);
     });
+
+    testWidgets(
+      'clave foránea compuesta: agrupa la existente y añade varios pares',
+      (tester) async {
+        final gateway = TableGateway()
+          ..foreignKeys = [
+            {
+              'name': 'fk_doble',
+              'column': 'nombre',
+              'ref_schema': 'public',
+              'ref_table': 'otra',
+              'ref_column': 'clave',
+              'seq': 2,
+              'on_delete': 'CASCADE',
+              'on_update': 'NO ACTION',
+            },
+            {
+              'name': 'fk_doble',
+              'column': 'id',
+              'ref_schema': 'public',
+              'ref_table': 'otra',
+              'ref_column': 'id',
+              'seq': 1,
+              'on_delete': 'CASCADE',
+              'on_update': 'NO ACTION',
+            },
+          ];
+        await openStructure(tester, gateway);
+        expect(find.text('fk_doble'), findsOneWidget);
+        expect(
+          find.text('id, nombre → public.otra (id, clave) · ON DELETE CASCADE'),
+          findsOneWidget,
+        );
+        await click(tester, find.byTooltip('Añadir clave foránea'));
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Nombre de la restricción'),
+          'fk_par',
+        );
+        await choose(
+          tester,
+          find.widgetWithText(
+            DropdownButtonFormField<String>,
+            'Tabla referenciada',
+          ),
+          'otra',
+        );
+        await click(tester, find.text('Añadir columna a la clave'));
+        await choose(
+          tester,
+          find.widgetWithText(
+            DropdownButtonFormField<String>,
+            'Columna de esta tabla (2)',
+          ),
+          'nombre',
+        );
+        await choose(
+          tester,
+          find.widgetWithText(
+            DropdownButtonFormField<String>,
+            'Columna referenciada (2)',
+          ),
+          'clave',
+        );
+        await click(tester, find.widgetWithText(DbmsButton, 'Añadir'));
+        await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+        expect(lastScript(gateway)['statements'], [
+          'ALTER TABLE "public"."personas" ADD CONSTRAINT "fk_par" '
+              'FOREIGN KEY ("id", "nombre") REFERENCES "public"."otra" ("id", "clave")',
+        ]);
+      },
+    );
+
+    testWidgets(
+      'modificar columna muestra la vista previa y envía ALTER COLUMN',
+      (tester) async {
+        final gateway = TableGateway();
+        await openStructure(tester, gateway);
+        await click(tester, find.byTooltip('Acciones de la columna').first);
+        expect(
+          find.text('Modificar columna'),
+          findsNothing,
+          reason: 'sin column_type del puente no se ofrece',
+        );
+        await tester.tapAt(Offset.zero);
+        await tester.pumpAndSettle();
+        await click(tester, find.byTooltip('Acciones de la columna').at(2));
+        await click(tester, find.text('Modificar columna'));
+        expect(find.text('Modificar «monto»'), findsOneWidget);
+        expect(find.text('Actual: numeric · No permite NULL'), findsOneWidget);
+        expect(
+          find.widgetWithText(DbmsButton, 'Aplicar').hitTestable(),
+          findsOneWidget,
+        );
+        await choose(
+          tester,
+          find.widgetWithText(
+            DropdownButtonFormField<String>,
+            'Valor predeterminado',
+          ),
+          'Valor literal',
+        );
+        await choose(
+          tester,
+          find.widgetWithText(
+            DropdownButtonFormField<String>,
+            'Tipo del literal',
+          ),
+          'Número',
+        );
+        await tester.enterText(find.widgetWithText(TextField, 'Valor'), '0');
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            'ALTER TABLE "public"."personas" ALTER COLUMN "monto" SET DEFAULT 0;',
+          ),
+          findsOneWidget,
+        );
+        await click(tester, find.text('Permite NULL'));
+        await click(tester, find.widgetWithText(DbmsButton, 'Aplicar'));
+        await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+        expect(lastScript(gateway)['statements'], [
+          'ALTER TABLE "public"."personas" ALTER COLUMN "monto" DROP NOT NULL',
+          'ALTER TABLE "public"."personas" ALTER COLUMN "monto" SET DEFAULT 0',
+        ]);
+      },
+    );
 
     testWidgets(
       'eliminar clave foránea envía ALTER TABLE DROP CONSTRAINT en postgres',

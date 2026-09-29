@@ -236,6 +236,44 @@ class TableStructureTabState extends State<TableStructureTab>
     if (ok) await widget.onColumnsChanged();
   }
 
+  Future<void> modifyColumn(Json column) async {
+    final original = ExistingColumn.fromMetadata(column);
+    final draft = await showDialog<ColumnDraft>(
+      context: context,
+      builder: (_) => _ModifyColumnDialog(
+        dbType: dbType,
+        schema: widget.schema,
+        table: widget.table,
+        original: original,
+      ),
+    );
+    if (draft == null || !mounted) return;
+    List<String> statements;
+    try {
+      statements = buildModifyColumnStatements(
+        type: dbType,
+        schema: widget.schema,
+        table: widget.table,
+        original: original,
+        draft: draft,
+      );
+    } on DatabaseException catch (failure) {
+      showMessage(context, failure.message);
+      return;
+    }
+    final ok = await runStatements(
+      statements,
+      title: 'Modificar columna',
+      message:
+          'Se modificará la columna «${original.name}» de ${widget.table} '
+          'con ${statements.length == 1 ? 'la sentencia revisada' : 'las ${statements.length} sentencias revisadas'}.',
+    );
+    if (ok) {
+      await widget.onColumnsChanged();
+      await load();
+    }
+  }
+
   Future<void> deleteColumn(String name) async {
     final statement = buildDropColumnStatement(
       type: dbType,
@@ -427,7 +465,7 @@ class TableStructureTabState extends State<TableStructureTab>
               ),
               subtitle: Text(
                 [
-                  '${column['data_type']}',
+                  '${column['column_type'] ?? column['data_type']}',
                   column['is_nullable'] == true
                       ? 'Permite NULL'
                       : 'No permite NULL',
@@ -452,15 +490,21 @@ class TableStructureTabState extends State<TableStructureTab>
                       enabled: !busy,
                       onSelected: (value) {
                         final name = '${column['name']}';
+                        if (value == 'modify') modifyColumn(column);
                         if (value == 'rename') renameColumn(name);
                         if (value == 'delete') deleteColumn(name);
                       },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(
+                      itemBuilder: (_) => [
+                        if (canModifyColumn(column, dbType))
+                          const PopupMenuItem(
+                            value: 'modify',
+                            child: Text('Modificar columna'),
+                          ),
+                        const PopupMenuItem(
                           value: 'rename',
                           child: Text('Renombrar columna'),
                         ),
-                        PopupMenuItem(
+                        const PopupMenuItem(
                           value: 'delete',
                           child: Text('Eliminar columna'),
                         ),
@@ -558,27 +602,21 @@ class TableStructureTabState extends State<TableStructureTab>
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Text('Sin claves foráneas visibles.'),
           ),
-        ...foreignKeys.map((key) {
-          final target = [
-            key['ref_schema'],
-            key['ref_table'],
-          ].where((value) => '${value ?? ''}'.isNotEmpty).join('.');
-          return _StructureSurface(
+        ...groupForeignKeys(foreignKeys).map(
+          (key) => _StructureSurface(
             child: ListTile(
-              title: Text('${key['name']}'),
-              subtitle: Text('${key['column']} → $target.${key['ref_column']}'),
+              title: Text(key.name),
+              subtitle: Text(key.summary),
               trailing: canEditStructure
                   ? IconButton(
                       tooltip: 'Eliminar clave foránea',
-                      onPressed: busy
-                          ? null
-                          : () => deleteForeignKey('${key['name']}'),
+                      onPressed: busy ? null : () => deleteForeignKey(key.name),
                       icon: const Icon(Icons.delete_outline),
                     )
                   : null,
             ),
-          );
-        }),
+          ),
+        ),
         if (canEditStructure || pendingDialect) ...[
           const SizedBox(height: 16),
           Text('Tabla', style: Theme.of(context).textTheme.titleLarge),
@@ -713,9 +751,17 @@ Future<bool> _confirmDropTable(BuildContext context, String fullName) async {
 /// Editor del valor predeterminado de una columna: ninguno, literal (texto,
 /// número o verdadero/falso) o expresión avanzada con aviso.
 class _DefaultValueEditor extends StatefulWidget {
-  const _DefaultValueEditor({required this.column, required this.onChanged});
+  const _DefaultValueEditor({
+    super.key,
+    required this.column,
+    required this.onChanged,
+    this.keepLabel,
+  });
   final ColumnDraft column;
   final VoidCallback onChanged;
+
+  /// Si se indica, añade la opción `keep` (conservar el valor actual).
+  final String? keepLabel;
   @override
   State<_DefaultValueEditor> createState() => _DefaultValueEditorState();
 }
@@ -736,12 +782,18 @@ class _DefaultValueEditorState extends State<_DefaultValueEditor> {
         initialValue: widget.column.defaultMode,
         isExpanded: true,
         decoration: const InputDecoration(labelText: 'Valor predeterminado'),
-        items: columnDefaultModeLabels.entries
-            .map(
-              (entry) =>
-                  DropdownMenuItem(value: entry.key, child: Text(entry.value)),
-            )
-            .toList(),
+        items:
+            {
+                  if (widget.keepLabel != null) 'keep': widget.keepLabel!,
+                  ...columnDefaultModeLabels,
+                }.entries
+                .map(
+                  (entry) => DropdownMenuItem(
+                    value: entry.key,
+                    child: Text(entry.value, overflow: TextOverflow.ellipsis),
+                  ),
+                )
+                .toList(),
         onChanged: (selected) => setState(() {
           widget.column.defaultMode = selected!;
           widget.onChanged();
@@ -947,6 +999,223 @@ class _ColumnFormDialogState extends State<_ColumnFormDialog> {
   );
 }
 
+/// Formulario para modificar una columna existente: parte de su estado
+/// actual y muestra la vista previa de las sentencias antes de confirmar.
+class _ModifyColumnDialog extends StatefulWidget {
+  const _ModifyColumnDialog({
+    required this.dbType,
+    required this.schema,
+    required this.table,
+    required this.original,
+  });
+  final String dbType, schema, table;
+  final ExistingColumn original;
+  @override
+  State<_ModifyColumnDialog> createState() => _ModifyColumnDialogState();
+}
+
+class _ModifyColumnDialogState extends State<_ModifyColumnDialog> {
+  late final ColumnDraft draft = columnChangeDraft(widget.original);
+  late final comment = TextEditingController(text: widget.original.comment);
+  final length = TextEditingController();
+  final scale = TextEditingController();
+
+  /// Cambia cuando el formulario ajusta el modo del valor predeterminado,
+  /// para reconstruir su editor con el nuevo valor inicial.
+  int defaultEditorGeneration = 0;
+
+  ExistingColumn get original => widget.original;
+  List<String> get errors =>
+      validateColumnChange(original, draft, widget.dbType);
+
+  @override
+  void dispose() {
+    comment.dispose();
+    length.dispose();
+    scale.dispose();
+    super.dispose();
+  }
+
+  String get currentSummary => [
+    original.columnType,
+    original.nullable ? 'Permite NULL' : 'No permite NULL',
+    if (original.defaultLabel(widget.dbType).isNotEmpty)
+      'Predeterminado: ${original.defaultLabel(widget.dbType)}',
+    if (original.autoIncrement) 'Autoincremento',
+  ].join(' · ');
+
+  void setAutoIncrement(bool checked) => setState(() {
+    draft.autoIncrement = checked;
+    if (!checked) return;
+    draft.nullable = false;
+    if (draft.defaultMode != 'none' &&
+        original.defaultLabel(widget.dbType).isNotEmpty) {
+      draft.defaultMode = 'none';
+      defaultEditorGeneration++;
+    }
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final problems = errors;
+    final unchanged =
+        problems.length == 1 && problems.first == 'No hay cambios.';
+    final statements = problems.isEmpty
+        ? buildModifyColumnStatements(
+            type: widget.dbType,
+            schema: widget.schema,
+            table: widget.table,
+            original: original,
+            draft: draft,
+          )
+        : const <String>[];
+    final currentDefault = original.defaultLabel(widget.dbType);
+    final autoHint = !original.autoIncrement && draft.autoIncrement
+        ? widget.dbType == 'mysql'
+              ? 'La numeración continúa tras el máximo actual. MySQL exige que la columna sea clave o tenga un índice.'
+              : 'Se crea una identidad y la numeración continúa tras el máximo actual.'
+        : null;
+    return AlertDialog(
+      title: Text('Modificar «${original.name}»'),
+      scrollable: true,
+      content: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Actual: $currentSummary'),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: draft.dataType,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Tipo de dato'),
+              items: [
+                DropdownMenuItem(
+                  value: '',
+                  child: Text(
+                    'Sin cambios (${original.columnType})',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                ...(tableColumnTypes[widget.dbType] ?? const []).map(
+                  (type) => DropdownMenuItem(value: type, child: Text(type)),
+                ),
+              ],
+              onChanged: (selected) => setState(() {
+                draft.dataType = selected ?? '';
+                if (draft.dataType.isEmpty) {
+                  draft.length = draft.scale = '';
+                  length.clear();
+                  scale.clear();
+                }
+              }),
+            ),
+            if (draft.dataType.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: length,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'Longitud'),
+                      onChanged: (text) => setState(() => draft.length = text),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: scale,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'Escala'),
+                      onChanged: (text) => setState(() => draft.scale = text),
+                    ),
+                  ),
+                ],
+              ),
+              if (widget.dbType == 'postgres')
+                const Padding(
+                  padding: EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Los valores existentes se convierten con USING; si alguno no es compatible, el servidor rechaza el cambio y nada se aplica.',
+                  ),
+                ),
+            ],
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Permite NULL'),
+              value: draft.nullable,
+              onChanged: (checked) => setState(() => draft.nullable = checked),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Autoincremento'),
+              subtitle: autoHint == null ? null : Text(autoHint),
+              value: draft.autoIncrement,
+              onChanged: setAutoIncrement,
+            ),
+            const SizedBox(height: 8),
+            _DefaultValueEditor(
+              key: ValueKey(defaultEditorGeneration),
+              column: draft,
+              keepLabel: currentDefault.isEmpty
+                  ? 'Sin cambios (ninguno)'
+                  : 'Sin cambios ($currentDefault)',
+              onChanged: () => setState(() {}),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: comment,
+              decoration: const InputDecoration(labelText: 'Comentario'),
+              onChanged: (text) => setState(() => draft.comment = text),
+            ),
+            if (problems.isNotEmpty && !unchanged) ...[
+              const SizedBox(height: 12),
+              ...problems.map(
+                (message) => Text(
+                  message,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            ],
+            if (statements.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text(
+                'Vista previa',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              if (widget.dbType == 'mysql')
+                const Text(
+                  'MODIFY COLUMN reescribe la definición completa; se conservan tipo, colación, predeterminado, ON UPDATE y comentario que no cambies.',
+                ),
+              const SizedBox(height: 4),
+              SelectableText(
+                joinStatementsForConsole(statements),
+                key: const Key('modify-column-preview'),
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        DbmsButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        DbmsButton(
+          primary: true,
+          onPressed: statements.isEmpty
+              ? null
+              : () => Navigator.pop(context, draft),
+          child: const Text('Aplicar'),
+        ),
+      ],
+    );
+  }
+}
+
 /// Formulario de un índice nuevo: nombre, columnas existentes y unicidad.
 class _IndexFormDialog extends StatefulWidget {
   const _IndexFormDialog({required this.columns});
@@ -1097,7 +1366,8 @@ class _ForeignKeyFormDialogState extends State<_ForeignKeyFormDialog> {
     setState(() {
       loadingColumns = true;
       referenceColumns = [];
-      draft.referenceColumn = '';
+      draft.clearReferenceColumns();
+      pairsGeneration++;
     });
     try {
       final result = jsonList(
@@ -1127,11 +1397,68 @@ class _ForeignKeyFormDialogState extends State<_ForeignKeyFormDialog> {
     }
   }
 
+  /// Reconstruye los selectores de pares al quitar uno o cambiar de tabla.
+  int pairsGeneration = 0;
+
   bool get valid =>
-      draft.name.trim().isNotEmpty &&
-      draft.column.trim().isNotEmpty &&
-      draft.referenceTable.trim().isNotEmpty &&
-      draft.referenceColumn.trim().isNotEmpty;
+      validateForeignKeyDraft(draft, label: 'La clave foránea').isEmpty;
+
+  List<Widget> pairFields(int index) {
+    final suffix = draft.columns.length > 1 ? ' (${index + 1})' : '';
+    final local = draft.columns[index];
+    final reference = draft.referenceColumns[index];
+    return [
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          Expanded(
+            child: DropdownButtonFormField<String>(
+              key: ValueKey('local-$index-$pairsGeneration'),
+              initialValue: widget.columns.contains(local) ? local : null,
+              isExpanded: true,
+              decoration: InputDecoration(
+                labelText: 'Columna de esta tabla$suffix',
+              ),
+              items: widget.columns
+                  .map(
+                    (column) =>
+                        DropdownMenuItem(value: column, child: Text(column)),
+                  )
+                  .toList(),
+              onChanged: (selected) =>
+                  setState(() => draft.columns[index] = selected ?? ''),
+            ),
+          ),
+          if (draft.columns.length > 1)
+            IconButton(
+              tooltip: 'Quitar columna ${index + 1} de la clave',
+              onPressed: () => setState(() {
+                draft.removePair(index);
+                pairsGeneration++;
+              }),
+              icon: const Icon(Icons.remove_circle_outline),
+            ),
+        ],
+      ),
+      if (referenceColumns.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String>(
+          key: ValueKey('reference-$index-$pairsGeneration'),
+          initialValue: referenceColumns.contains(reference) ? reference : null,
+          isExpanded: true,
+          decoration: InputDecoration(labelText: 'Columna referenciada$suffix'),
+          items: referenceColumns
+              .map(
+                (column) =>
+                    DropdownMenuItem(value: column, child: Text(column)),
+              )
+              .toList(),
+          onChanged: (selected) =>
+              setState(() => draft.referenceColumns[index] = selected ?? ''),
+        ),
+      ],
+    ];
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -1151,21 +1478,6 @@ class _ForeignKeyFormDialogState extends State<_ForeignKeyFormDialog> {
               labelText: 'Nombre de la restricción',
             ),
             onChanged: (text) => setState(() => draft.name = text),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            initialValue: draft.column.isEmpty ? null : draft.column,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: 'Columna de esta tabla',
-            ),
-            items: widget.columns
-                .map(
-                  (column) =>
-                      DropdownMenuItem(value: column, child: Text(column)),
-                )
-                .toList(),
-            onChanged: (selected) => setState(() => draft.column = selected!),
           ),
           const SizedBox(height: 12),
           if (loadingTables)
@@ -1190,27 +1502,20 @@ class _ForeignKeyFormDialogState extends State<_ForeignKeyFormDialog> {
                 loadColumnsOf(selected!);
               },
             ),
-          const SizedBox(height: 12),
-          if (loadingColumns)
-            const LinearProgressIndicator()
-          else if (referenceColumns.isNotEmpty)
-            DropdownButtonFormField<String>(
-              initialValue: draft.referenceColumn.isEmpty
-                  ? null
-                  : draft.referenceColumn,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Columna referenciada',
-              ),
-              items: referenceColumns
-                  .map(
-                    (column) =>
-                        DropdownMenuItem(value: column, child: Text(column)),
-                  )
-                  .toList(),
-              onChanged: (selected) =>
-                  setState(() => draft.referenceColumn = selected!),
+          if (loadingColumns) ...[
+            const SizedBox(height: 12),
+            const LinearProgressIndicator(),
+          ],
+          for (var index = 0; index < draft.columns.length; index++)
+            ...pairFields(index),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => setState(draft.addPair),
+              icon: const Icon(Icons.add),
+              label: const Text('Añadir columna a la clave'),
             ),
+          ),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
             initialValue: draft.onDelete,
