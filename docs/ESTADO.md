@@ -276,6 +276,40 @@ Este equipo no tiene `rg` en el `PATH`, que exige `verificar_sin_google.sh`. Se 
 
 **Comprobaciones:** Flutter 254 pruebas y JUnit 118.
 
+## Rediseño shadcn para tablet y móvil (28 de septiembre)
+
+Implementado sobre la aplicación existente, sin cambios en el puente, networking, modelos del motor ni almacenamiento:
+
+- `shadcn_flutter` 0.0.53, tokens centralizados y oscuro predeterminado; Claro/Sistema conservados. Formularios especializados existentes comparten el tema. Traducción española de componentes y menús del paquete.
+- Tres shells por ancho disponible: compacto `<600`, intermedio `600–839` y amplio `>=840`. Riel/explorador ajustable persistente en amplio, explorador temporal en intermedio y navegación secuencial en compacto. El navegador interno conserva editor, resultados y rutas al redimensionar y al abrir tablas.
+- Catálogo sin cards por conexión; árbol de metadatos real bajo demanda con tablas/vistas, paginación, búsqueda, selección y estados de carga/error/desconexión. La selección de una conexión no se presenta como prueba de conectividad.
+- Editor SQL plano, toolbar, paneles simultáneos en amplio y pestañas Consulta/Resultados/Estructura en anchos menores o altura reducida. Se conservan scripts, parámetros, seguridad, autocompletado, historial, biblioteca y exportaciones.
+- Resultados densos, NULL distinguible, desplazamiento horizontal y detalle de fila. La tabla editable tiene cabecera fija, construcción perezosa de filas, controles accesibles y formulario de fila compatible con teclado. Reabrir una edición conserva los valores pendientes.
+- Selector rápido y paleta con smoked glass acotado, `Ctrl+K`, flechas, Intro/Escape; `Ctrl+Enter` ejecuta SQL. Editor, grid, árbol y listas permanecen opacos.
+- La prueba de navegación detectó un permiso de salida calculado con una cola de cambios desactualizada. Retorno, cambio de sección/conexión y abrir en consola comprueban ahora el estado actual y respetan cancelar/confirmar el descarte.
+- Corregidos desbordamientos con texto doble, explorador a 248×116 dp y overlays con teclado horizontal. `DrawerOverlay` permite abrir los selectores shadcn en Android.
+
+**Comprobaciones reales de esta entrega:**
+
+| Comprobación | Resultado |
+| --- | --- |
+| `flutter analyze` | Sin incidencias |
+| Suite Flutter completa | **292 pruebas aprobadas**; gateways simulados |
+| Ajuste final de ancho máximo de sheets | **17 pruebas de consultas/scripts aprobadas** |
+| JUnit Android | **118 pruebas**, 0 fallos/errores/omitidas; tarea Gradle satisfactoria |
+| Auditoría de dependencias resueltas | Sin Firebase ni Google Play Services en `debugRuntimeClasspath` |
+| Widgets de tamaños solicitados | 360×800, 800×360, 600×960, 800×1280, 840×1180 y 1280×800 sin desbordamientos; también 320 dp con texto doble |
+| Datos extensos y navegación | 30 columnas, scroll, NULL, detalle y edición con teclado; resize conserva SQL/resultados/ruta; descarte pendiente protegido |
+| Teclado físico simulado | Ctrl+K, flechas, Intro, Escape y Ctrl+Enter comprobados en pruebas de widgets |
+| Android físico | Recorrido de presentación aprobado en Redmi Note 9S / Android 12: consulta, detalle de fila, selector con teclado, paleta y orientación portrait/landscape; datos simulados, sin acceso al motor ni bóveda |
+| Capturas | Seis tamaños en `build/ui-review/workspace-*.png` y tres capturas físicas `android-*.png`, revisadas visualmente |
+
+Las capturas y registros están en `build/ui-review/` y `build/verification/` (ignorados por Git). El recorrido físico usa `flutter drive --keep-app-running` para evitar la desinstalación automática y conservar los datos; al cierre se reinstala con `adb install -r` el APK normal. La compilación incluye los avisos previos de Kotlin/AGP, sin convertirlos en errores.
+
+**Límites:** las tablets se validaron por viewport en widgets, no en hardware de 7–11 pulgadas. Falta evaluar fluidez/GPU, stylus y ratón físicos en tablets; la simulación de teclado no acredita un periférico real. No se repitieron las conexiones a bases reales de sesiones anteriores ni se reclama nueva paridad del motor. Diseño, organización y reproducción en [DISENO_INTERFAZ.md](DISENO_INTERFAZ.md).
+
+**Siguiente acción reproducible:** instalar el APK normal en una tablet y recorrer consultas, cambio de conexión, tabla extensa, edición pendiente, teclado y selección con ratón/stylus; registrar modelo, ancho lógico y resultado. Para repetir automáticamente la presentación en Android usar el comando de `DISENO_INTERFAZ.md` y restaurar después el APK normal.
+
 ## Pendientes priorizados
 
 0. Seguridad (ver `SEGURIDAD.md`): excluir componentes Huawei/Pushwoosh exportados cuando no estén configurados (S4, S5); confirmar la huella SSH en el primer uso (S6); opción `FLAG_SECURE` (S10); AAD en la bóveda con migración (S11).

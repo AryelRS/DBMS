@@ -8,7 +8,8 @@ Android es la plataforma inicial. Reutilizar este motor no proporciona automáti
 
 | Responsabilidad | Ubicación |
 | --- | --- |
-| Navegación adaptable y localización española | `lib/app.dart` |
+| Navegación adaptable y localización española | `lib/app.dart`, `lib/features/workspace/`, `lib/core/workspace_navigation.dart` |
+| Tokens y componentes compartidos de UI | `lib/core/app_theme.dart`, `lib/core/ui.dart`, `lib/core/adaptive.dart` |
 | Contrato Flutter y estado local | `lib/core/database_gateway.dart`, `lib/core/workspace.dart` |
 | Pantallas de conexiones, exploración, consultas y ajustes | `lib/features/` |
 | Entrada Android | `android/app/src/main/kotlin/dev/aryel/dbms/MainActivity.kt` |
@@ -78,6 +79,8 @@ Sin TLS, el informe de `testConnection` indica que SSH cifra el tramo hasta el s
 ## Presentación adaptable
 
 Decidir navegación y composición por el espacio disponible, sin depender del modelo del dispositivo. En pantallas amplias se pueden mostrar listas y detalles simultáneamente. Contener el desplazamiento tabular en resultados y mantener acciones esenciales accesibles con teclado abierto.
+
+La presentación usa `shadcn_flutter`, oscuro predeterminado y límites centralizados de 600/840 dp. Los shells compacto/intermedio/amplio distribuyen los mismos componentes. El navegador del contenido conserva las rutas al redimensionar y deja visible el explorador persistente al abrir tablas. `WorkspaceNavigation` permite registrar confirmaciones de salida sin acoplar el shell a la lógica de edición. Detalle, tokens y comandos reproducibles en [DISENO_INTERFAZ.md](DISENO_INTERFAZ.md).
 
 ## Notificaciones y dependencias
 

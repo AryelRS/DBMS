@@ -23,7 +23,7 @@ Esta matriz es el contrato de migración. La capacidad original no demuestra que
 | Historial y SQL guardado | Persistencia y recuperación | UI y almacenamiento nativo cifrado implementados; dispositivo pendiente |
 | Exportación y compartir resultados | Archivos y selector Android | CSV/JSON de la página visible con FileProvider y pruebas Flutter (`ab3dabe`). Exportación completa en streaming a CSV, JSON y XLSX desde la consola y desde la tabla (con filtros y orden): archivos, límite, descarte y rechazo de escrituras comprobados en el teléfono con PostgreSQL 16.15 y MySQL 8.4.11 (2.503 filas); guardado y compartir con el selector real pendientes de prueba manual |
 | Actualizaciones GitHub Releases | Evaluar cuando se autorice distribución | Pendiente; sin distribución de releases gestionada |
-| Interfaz española móvil/tableta | Reescritura Flutter | Navegación inferior/lateral implementada; 14 pruebas Flutter aprobadas; dispositivo físico pendiente |
+| Interfaz española móvil/tableta | Rediseño Flutter con shadcn | Oscuro principal, shells compact/medium/expanded a 600/840 dp, árbol persistente/temporal, editor y resultados adaptativos, fila móvil, selector y paleta. Suite de 292 pruebas Flutter aprobada; seis viewports, teclado, texto doble, tablas extensas y navegación con cambios pendientes. Recorrido UI físico aprobado en Redmi Note 9S (Android 12) con datos simulados; tablets/periféricos físicos y rendimiento pendientes |
 | Pushwoosh/HMS sin GMS | Capacidad nueva opcional | Integrado; árbol y manifiesto auditados; recepción real pendiente |
 
 ## Evidencia
