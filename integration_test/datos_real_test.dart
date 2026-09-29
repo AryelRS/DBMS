@@ -11,6 +11,7 @@ import 'dart:typed_data';
 
 import 'package:dbms/app.dart';
 import 'package:dbms/core/database_gateway.dart';
+import 'package:dbms/core/screen_protection.dart';
 import 'package:dbms/core/ui.dart';
 import 'package:dbms/features/browse/database_explorer.dart';
 import 'package:dbms/features/browse/relational/diagnostics_page.dart';
@@ -1927,6 +1928,108 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 3)),
   );
+
+  testWidgets(
+    'salto SSH real: confirmar la huella la primera vez y rechazar otra distinta',
+    (tester) async {
+      if (_config['ssh'] == null || _config['pg'] == null) {
+        return markTestSkipped('Sin salto SSH de prueba');
+      }
+      final jump = jsonMap(_config['ssh']);
+      final gateway = NativeDatabaseGateway();
+      Json profileDraft(String fingerprint, {String? id}) => {
+        'id': ?id,
+        'name': 'Salto de prueba',
+        'host': jump['host'],
+        'port': jump['puerto'],
+        'username': jump['usuario'],
+        'authMethod': 'password',
+        'password': id == null ? jump['contrasena'] : '',
+        'hostKeyFingerprint': fingerprint,
+      };
+      final profile = jsonMap(
+        await gateway.call('saveSshProfile', {'profile': profileDraft('')}),
+      );
+      final profileId = '${profile['id']}';
+      final id = await _save(gateway, {
+        ..._connection('pg', name: 'Por salto SSH'),
+        'host': jump['destino_pg'],
+        'port': 5432,
+        'connectionMode': 'ssh',
+        'sshProfileId': profileId,
+      });
+      Future<Object?> count() => _query(
+        gateway,
+        id,
+        'SELECT COUNT(*) FROM ventas.clientes',
+      ).then<Object?>((value) => value, onError: (Object e) => e);
+      try {
+        // 1. Sin interfaz no hay a quién preguntar: la conexión no se usa.
+        final unconfirmed = await count();
+        expect(unconfirmed, isA<DatabaseException>());
+        final message = (unconfirmed as DatabaseException).message;
+        _log('SSH sin huella | $message');
+        final observed = RegExp(
+          r'SHA256:[A-Za-z0-9+/]+',
+        ).firstMatch(message)!.group(0)!;
+        // La huella mostrada es una de las claves reales del servidor.
+        expect(jump['huellas'] as List, contains(observed));
+
+        // 2. Con la app abierta se pide confirmarla; al aceptar se guarda y la
+        // consulta se repite por el túnel.
+        await tester.pumpWidget(DbmsApp(gateway: gateway));
+        await _settle(tester);
+        final pending = count();
+        await _waitFor(
+          tester,
+          find.text('Confirma la huella del servidor SSH'),
+        );
+        expect(find.text(observed), findsOneWidget);
+        await _tap(tester, find.text('Confirmar y guardar'));
+        final confirmed = await pending.timeout(const Duration(seconds: 30));
+        _log('SSH confirmada | $confirmed');
+        expect(confirmed, isA<Map>());
+        expect(_count(confirmed! as Json), 60);
+        final pinned = jsonMap(
+          await gateway.call('getSshProfile', {'id': profileId}),
+        );
+        expect(pinned['hostKeyFingerprint'], observed);
+
+        // 3. Una huella fijada que no coincide falla sin ofrecer reemplazarla.
+        await gateway.call('saveSshProfile', {
+          'profile': profileDraft('SHA256:${'A' * 43}', id: profileId),
+        });
+        final mismatch = await count().timeout(const Duration(seconds: 30));
+        await _settle(tester);
+        _log('SSH huella distinta | $mismatch');
+        expect(mismatch, isA<DatabaseException>());
+        expect(find.text('Confirma la huella del servidor SSH'), findsNothing);
+      } finally {
+        await gateway.call('deleteConnection', {'id': id});
+        await gateway.call('deleteSshProfile', {'id': profileId});
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+  testWidgets('UI: «Proteger pantalla» se activa y desactiva desde Ajustes', (
+    tester,
+  ) async {
+    await tester.pumpWidget(DbmsApp(gateway: NativeDatabaseGateway()));
+    await _settle(tester);
+    await _tap(tester, find.byKey(const ValueKey('navigation-3')));
+    await _settle(tester);
+    final toggle = find.widgetWithText(SwitchListTile, 'Proteger pantalla');
+    await _reveal(tester, toggle);
+    expect(await screenProtectionEnabled(), isFalse);
+    await _tap(tester, toggle);
+    await _settle(tester);
+    expect(await screenProtectionEnabled(), isTrue);
+    _log('PANTALLA | FLAG_SECURE activado desde Ajustes');
+    await _tap(tester, toggle);
+    await _settle(tester);
+    expect(await screenProtectionEnabled(), isFalse);
+  });
 
   testWidgets('UI: Ajustes muestra la versión instalada', (tester) async {
     await tester.pumpWidget(DbmsApp(gateway: NativeDatabaseGateway()));

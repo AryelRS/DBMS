@@ -19,7 +19,7 @@ al arrancar (solo si es depurable), borra el archivo y cifra las contraseñas co
 Android Keystore; si ya existen con ese nombre, las actualiza.
 
 Uso:
-  scripts/pruebas_datos.py iniciar [--mariadb] [--sqlserver]  # crea contenedores y datos
+  scripts/pruebas_datos.py iniciar [--mariadb] [--sqlserver] [--ssh]  # crea contenedores y datos
   scripts/pruebas_datos.py ejecutar -d <id> [--sin-reinstalar] [-- args de flutter test]
   scripts/pruebas_datos.py precargar -d <id> [--reinstalar]  # solo instala y precarga
   scripts/pruebas_datos.py sql pg|mysql|maria|mssql # consola en el contenedor
@@ -47,6 +47,16 @@ PG = {"name": "dbms-prueba-pg", "image": "postgres:16", "port": 55432}
 MYSQL = {"name": "dbms-prueba-mysql", "image": "mysql:8.4", "port": 53307}
 MARIA = {"name": "dbms-prueba-maria", "image": "mariadb:11.4", "port": 53306}
 MSSQL = {"name": "dbms-prueba-mssql", "image": "mcr.microsoft.com/mssql/server:2022-latest", "port": 51433}
+SSH = {"name": "dbms-prueba-ssh", "image": "alpine:3.20", "port": 52222}
+# Servidor SSH mínimo: acepta contraseña y reenvío TCP, como un salto real.
+# Alpine trae «AllowTcpForwarding no» y sshd usa la primera aparición de cada
+# opción: se imponen con -o, que prevalece sobre el archivo.
+SSHD_SCRIPT = (
+    "apk add --no-cache openssh >/dev/null && ssh-keygen -A >/dev/null"
+    " && echo \"root:$SSH_PASSWORD\" | chpasswd"
+    " && exec /usr/sbin/sshd -D -e -o PermitRootLogin=yes -o PasswordAuthentication=yes"
+    " -o AllowTcpForwarding=yes"
+)
 SQLCMD = "/opt/mssql-tools18/bin/sqlcmd"
 
 PG_SEED = """
@@ -249,6 +259,28 @@ GO
 """ + MSSQL_SEED)
 
 
+def _start_ssh(state: dict) -> None:
+    """Salto SSH desechable hacia el contenedor de PostgreSQL, por su IP en la red de Docker.
+
+    Guarda en el estado las huellas SHA256 de sus claves de servidor, calculadas en el
+    propio contenedor: la prueba comprueba que la app muestra una de ellas.
+    """
+    _run("docker", "run", "-d", "--rm", "--name", SSH["name"], "--memory", "64m",
+         "-p", f"127.0.0.1:{SSH['port']}:22", "-e", f"SSH_PASSWORD={state['ssh']['password']}",
+         SSH["image"], "sh", "-c", SSHD_SCRIPT)
+    _wait(["docker", "exec", SSH["name"], "sh", "-c", "pgrep sshd && nc -z 127.0.0.1 22"], "SSH")
+    listed = _run("docker", "exec", SSH["name"], "sh", "-c",
+                  "for key in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $key; done")
+    state["ssh"]["fingerprints"] = [line.split()[1] for line in listed.stdout.decode().splitlines() if line]
+    target = _run("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", PG["name"])
+    state["ssh"]["pg_host"] = target.stdout.decode().strip()
+
+
+def _engine_states(state: dict) -> dict:
+    """Solo las bases de datos; el salto SSH no es una conexión que precargar."""
+    return {motor: value for motor, value in state.items() if motor in SEED_NAMES}
+
+
 def _write_state(state: dict) -> None:
     fd = os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
@@ -279,6 +311,8 @@ def command_start(args) -> None:
         state["maria"] = credentials(MARIA["port"])
     if args.sqlserver:
         state["mssql"] = credentials(MSSQL["port"])
+    if args.ssh:
+        state["ssh"] = {"password": secrets.token_urlsafe(18), "port": SSH["port"]}
     _write_state(state)
     _run(
         "docker", "run", "-d", "--rm", "--name", PG["name"], "--memory", "384m",
@@ -341,6 +375,10 @@ def command_start(args) -> None:
     if args.sqlserver:
         _start_sqlserver(state["mssql"])
         engines.append(f"SQL Server 2022 en 127.0.0.1:{MSSQL['port']}")
+    if args.ssh:
+        _start_ssh(state)
+        _write_state(state)
+        engines.append(f"salto SSH en 127.0.0.1:{SSH['port']} hacia PostgreSQL")
     print(", ".join(engines) + f" (base dbms_datos, usuarios dbms_app y {LIMITED_USER}).")
     print(f"Contraseñas aleatorias en {STATE} (0600); desaparecen con «detener».")
 
@@ -398,7 +436,7 @@ def _preload(device: str, state: dict) -> None:
          "host": "127.0.0.1", "port": value["port"], "database": "dbms_datos",
          "username": "dbms_app", "password": value["password"], "ssl": False, "sslMode": "disable",
          "connectionMode": "direct", "connectTimeoutSecs": 15, "readOnly": False, "isProduction": False}
-        for motor, value in state.items()
+        for motor, value in _engine_states(state).items()
     ]}
     # La app importa el archivo en su primer listado de conexiones, al arrancar.
     _adb(device, "shell", "am", "force-stop", APP)
@@ -419,7 +457,7 @@ def _preload(device: str, state: dict) -> None:
     last = log.splitlines()[-1] if log else ""
     if "precargadas" not in last:
         sys.exit(f"La app descartó la precarga: {last or 'sin registro DBMS-Precarga'}")
-    names = " y ".join(f"«{SEED_NAMES[motor]}»" for motor in state)
+    names = " y ".join(f"«{SEED_NAMES[motor]}»" for motor in _engine_states(state))
     print(f"Conexiones precargadas: {names}; adb reverse activo hasta «detener» o desconectar el teléfono.")
 
 
@@ -429,8 +467,12 @@ def command_run(args) -> None:
         motor: {"host": "127.0.0.1", "puerto": value["port"], "base": "dbms_datos",
                 "usuario": "dbms_app", "contrasena": value["password"],
                 "usuario_limitado": LIMITED_USER, "contrasena_limitada": value.get("limited", "")}
-        for motor, value in state.items()
+        for motor, value in _engine_states(state).items()
     }
+    if "ssh" in state:
+        config["ssh"] = {"host": "127.0.0.1", "puerto": state["ssh"]["port"], "usuario": "root",
+                         "contrasena": state["ssh"]["password"], "huellas": state["ssh"]["fingerprints"],
+                         "destino_pg": state["ssh"]["pg_host"]}
     _reverse(args.device, state)
     if not _adb(args.device, "shell", "pm", "path", APP).stdout.strip():
         _install_debug_app(args.device)
@@ -461,13 +503,13 @@ def command_preload(args) -> None:
 
 
 def command_stop(_args, quiet: bool = False) -> None:
-    for spec in (PG, MYSQL, MARIA, MSSQL):
+    for spec in (PG, MYSQL, MARIA, MSSQL, SSH):
         subprocess.run(["docker", "rm", "-f", spec["name"]], capture_output=True)
     # Solo los puertos de estas bases: otras sesiones pueden usar su propio adb reverse.
     listed = subprocess.run(["adb", "devices"], capture_output=True, text=True)
     for line in listed.stdout.splitlines()[1:]:
         if line.endswith("\tdevice"):
-            for spec in (PG, MYSQL, MARIA, MSSQL):
+            for spec in (PG, MYSQL, MARIA, MSSQL, SSH):
                 _adb(line.split("\t")[0], "reverse", "--remove", f"tcp:{spec['port']}")
     if STATE.exists():
         STATE.unlink()
@@ -481,6 +523,7 @@ def main() -> None:
     start = commands.add_parser("iniciar")
     start.add_argument("--mariadb", action="store_true", help="añade también MariaDB 11.4")
     start.add_argument("--sqlserver", action="store_true", help="añade también SQL Server 2022 (2 GB de memoria)")
+    start.add_argument("--ssh", action="store_true", help="añade un salto SSH hacia PostgreSQL")
     start.set_defaults(func=command_start)
     commands.add_parser("detener").set_defaults(func=command_stop)
     sql = commands.add_parser("sql")
