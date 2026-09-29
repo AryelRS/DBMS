@@ -2,6 +2,24 @@
 
 Versiones de DBMS según [versionado semántico](https://semver.org/lang/es/). Se genera con `scripts/version.py crear` a partir de los commits; el número entre paréntesis es el `versionCode` de Android.
 
+## [0.4.0] - 2026-09-29 (5)
+
+### Novedades
+
+- modificar columnas y claves foráneas compuestas en el diseñador (`dfe9af1`)
+
+### Correcciones
+
+- consola usable en teléfono horizontal con teclado (`8aafb0e`)
+
+### Documentación
+
+- registrar modificación de columnas, claves compuestas y consola horizontal (`ad944f2`)
+
+### Pruebas
+
+- adaptar las pruebas reales al rediseño y probar modificar columnas (`05816e2`)
+
 ## [0.3.0] - 2026-09-28 (4)
 
 ### Novedades
