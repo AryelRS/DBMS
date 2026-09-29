@@ -62,7 +62,7 @@ final class DirectJdbcConnectionPool {
     }
 
     private Connection borrow(String key, JSONObject config, String database) throws Exception {
-        Connection connection = take(key);
+        Connection connection = take(key, config == null ? "" : config.optString("dbType"));
         if (connection == null) connection = opener.open(config, database);
         BorrowedConnectionHandler handler = new BorrowedConnectionHandler(key, connection);
         return (Connection) Proxy.newProxyInstance(
@@ -135,14 +135,14 @@ final class DirectJdbcConnectionPool {
         idle.clear();
     }
 
-    private Connection take(String key) {
+    private Connection take(String key, String type) {
         IdleConnection candidate;
         while ((candidate = takeIdle(key)) != null) {
             // El servidor puede haber cerrado la sesión mientras esperaba (terminada
             // desde diagnósticos, reinicio o wait_timeout): se comprueba fuera del
             // bloqueo para no detener otros préstamos durante la ida y vuelta.
             if (System.nanoTime() - candidate.returnedAt <= VALIDATE_AFTER_NANOS
-                    || isValid(candidate.connection)) {
+                    || isValid(candidate.connection, type)) {
                 return candidate.connection;
             }
             closeQuietly(candidate.connection);
@@ -166,10 +166,11 @@ final class DirectJdbcConnectionPool {
         return null;
     }
 
-    private static boolean isValid(Connection connection) {
+    /** jTDS (SQL Server) no implementa {@code isValid}: el validador por motor consulta {@code SELECT 1}. */
+    private static boolean isValid(Connection connection, String type) {
         try {
-            return connection.isValid(VALIDATION_TIMEOUT_SECONDS);
-        } catch (Exception error) {
+            return DirectJdbcConnectionFactory.isValid(connection, type, VALIDATION_TIMEOUT_SECONDS);
+        } catch (Exception | LinkageError error) {
             return false;
         }
     }
