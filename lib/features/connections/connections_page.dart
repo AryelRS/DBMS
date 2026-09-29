@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:shadcn_flutter/shadcn_flutter.dart' as shad;
+import '../../core/app_theme.dart';
+import '../../core/ui.dart';
 import '../../core/database_gateway.dart';
 import '../../core/workspace.dart';
 import '../../core/widgets.dart';
@@ -62,21 +65,34 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     }
   }
 
+  Future<void> favorite(Json connection) async {
+    try {
+      await widget.workspace.favorite(connection['id'] as String);
+    } catch (error) {
+      if (mounted) showMessage(context, error.toString());
+    }
+  }
+
+  void open(Json connection) {
+    widget.workspace.select(connection['id'] as String);
+    widget.onOpen();
+  }
+
   @override
   Widget build(BuildContext context) {
     final workspace = widget.workspace;
     if (workspace.loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: shad.CircularProgressIndicator());
     }
     if (workspace.error != null) {
       return EmptyState(
-        icon: Icons.cloud_off,
+        icon: Icons.cloud_off_outlined,
         title: 'No pudimos cargar tu espacio',
         message: workspace.error!,
-        action: FilledButton.icon(
+        action: DbmsButton(
           onPressed: workspace.load,
-          icon: const Icon(Icons.refresh),
-          label: const Text('Reintentar'),
+          icon: const Icon(Icons.refresh, size: 18),
+          child: const Text('Reintentar'),
         ),
       );
     }
@@ -90,227 +106,302 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                   .contains(search.toLowerCase()),
         )
         .toList();
-    connections.sort(
-      (a, b) => (workspace.favorites.contains(b['id']) ? 1 : 0).compareTo(
-        workspace.favorites.contains(a['id']) ? 1 : 0,
-      ),
-    );
-    return ListView(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 16,
-            runSpacing: 12,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Mis conexiones',
-                    style: Theme.of(context).textTheme.headlineMedium,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${workspace.connections.length} configuradas · conexión directa desde Android',
-                  ),
-                ],
-              ),
-              FilledButton.icon(
-                onPressed: () => edit(),
-                icon: const Icon(Icons.add),
-                label: const Text('Nueva conexión'),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                onChanged: (value) => setState(() => search = value),
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search),
-                  hintText: 'Buscar nombre, servidor o motor',
-                  labelText: 'Buscar conexiones',
-                ),
-              ),
-              const SizedBox(height: 10),
-              FilterChip(
-                label: const Text('Favoritas'),
-                avatar: const Icon(Icons.star_outline, size: 18),
-                selected: favoritesOnly,
-                onSelected: (value) => setState(() => favoritesOnly = value),
-              ),
-            ],
-          ),
-        ),
-        SizedBox(
-          child: connections.isEmpty
-              ? EmptyState(
-                  icon: Icons.dns_outlined,
-                  title: workspace.connections.isEmpty
-                      ? 'Tus datos, en tu dispositivo'
-                      : 'No hay coincidencias',
-                  message: workspace.connections.isEmpty
-                      ? 'Agrega PostgreSQL, MySQL, SQL Server, Redis, MongoDB o etcd. Tus credenciales se guardan cifradas en Android.'
-                      : 'Prueba otro término o desactiva el filtro de favoritas.',
-                )
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final columns = constraints.maxWidth >= 1000
-                        ? 3
-                        : constraints.maxWidth >= 650
-                        ? 2
-                        : 1;
-                    return GridView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                      itemCount: connections.length,
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: columns,
-                        mainAxisExtent: MediaQuery.textScalerOf(
-                          context,
-                        ).scale(215),
-                        mainAxisSpacing: 12,
-                        crossAxisSpacing: 12,
-                      ),
-                      itemBuilder: (context, index) {
-                        final connection = connections[index];
-                        final favorite = workspace.favorites.contains(
-                          connection['id'],
-                        );
-                        return Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Icon(Icons.storage_rounded),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        connection['name'] as String,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.titleMedium,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      tooltip: favorite
-                                          ? 'Quitar de favoritas'
-                                          : 'Agregar a favoritas',
-                                      onPressed: () async {
-                                        try {
-                                          await workspace.favorite(
-                                            connection['id'] as String,
-                                          );
-                                        } catch (error) {
-                                          if (context.mounted) {
-                                            showMessage(
-                                              context,
-                                              error.toString(),
-                                            );
-                                          }
-                                        }
-                                      },
-                                      icon: Icon(
-                                        favorite
-                                            ? Icons.star
-                                            : Icons.star_outline,
-                                      ),
-                                    ),
-                                    PopupMenuButton<String>(
-                                      tooltip: 'Opciones de conexión',
-                                      onSelected: (value) => value == 'edit'
-                                          ? edit(connection)
-                                          : remove(connection),
-                                      itemBuilder: (_) => const [
-                                        PopupMenuItem(
-                                          value: 'edit',
-                                          child: Text('Editar'),
-                                        ),
-                                        PopupMenuItem(
-                                          value: 'delete',
-                                          child: Text('Eliminar'),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                                Text(
-                                  databaseTypes[connection['dbType']] ?? '',
-                                  style: TextStyle(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  '${connection['host']}:${connection['port']}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const Spacer(),
-                                Wrap(
-                                  spacing: 8,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    if (connection['readOnly'] == true)
-                                      const Tooltip(
-                                        message: 'Solo lectura',
-                                        child: Icon(
-                                          Icons.lock_outline,
-                                          size: 18,
-                                        ),
-                                      ),
-                                    if (connection['isProduction'] == true)
-                                      Padding(
-                                        padding: const EdgeInsets.only(left: 8),
-                                        child: Text(
-                                          'Producción',
-                                          style: TextStyle(
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.error,
-                                          ),
-                                        ),
-                                      ),
-                                    TextButton.icon(
-                                      onPressed: () {
-                                        workspace.select(
-                                          connection['id'] as String,
-                                        );
-                                        widget.onOpen();
-                                      },
-                                      icon: const Icon(
-                                        Icons.arrow_forward,
-                                        size: 18,
-                                      ),
-                                      label: const Text('Explorar'),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
+    connections.sort((a, b) {
+      final priority = (workspace.favorites.contains(b['id']) ? 1 : 0)
+          .compareTo(workspace.favorites.contains(a['id']) ? 1 : 0);
+      return priority != 0
+          ? priority
+          : '${a['name']}'.toLowerCase().compareTo(
+              '${b['name']}'.toLowerCase(),
+            );
+    });
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(DbmsSpacing.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: DbmsSpacing.md,
+                  runSpacing: DbmsSpacing.sm,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Conexiones',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
                           ),
-                        );
-                      },
-                    );
-                  },
+                        ),
+                        const SizedBox(height: DbmsSpacing.xs),
+                        Text(
+                          '${workspace.connections.length} configuradas · acceso directo',
+                          style: TextStyle(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                    DbmsButton(
+                      onPressed: () => edit(),
+                      icon: const Icon(Icons.add, size: 18),
+                      primary: true,
+                      child: const Text('Nueva conexión'),
+                    ),
+                  ],
                 ),
+                const SizedBox(height: DbmsSpacing.lg),
+                shad.TextField(
+                  onChanged: (value) => setState(() => search = value),
+                  placeholder: const Text('Buscar nombre, servidor o motor'),
+                  features: const [
+                    shad.InputFeature.leading(Icon(Icons.search, size: 18)),
+                  ],
+                  padding: const EdgeInsets.all(12),
+                ),
+                const SizedBox(height: DbmsSpacing.sm),
+                Semantics(
+                  selected: favoritesOnly,
+                  child: DbmsButton(
+                    onPressed: () =>
+                        setState(() => favoritesOnly = !favoritesOnly),
+                    icon: Icon(
+                      favoritesOnly ? Icons.star : Icons.star_outline,
+                      size: 18,
+                    ),
+                    child: Text(
+                      favoritesOnly ? 'Todas las conexiones' : 'Favoritas',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
+        if (connections.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: EmptyState(
+              icon: Icons.dns_outlined,
+              title: workspace.connections.isEmpty
+                  ? 'Tus datos, en tu dispositivo'
+                  : 'No hay coincidencias',
+              message: workspace.connections.isEmpty
+                  ? 'Agrega PostgreSQL, MySQL, SQL Server, Redis, MongoDB o etcd. Tus credenciales se guardan cifradas en Android.'
+                  : 'Prueba otro término o desactiva el filtro de favoritas.',
+            ),
+          )
+        else
+          SliverList.builder(
+            itemCount: connections.length,
+            itemBuilder: (context, index) {
+              final connection = connections[index];
+              final isFavorite = workspace.favorites.contains(connection['id']);
+              return _ConnectionRow(
+                connection: connection,
+                selected: workspace.selectedId == connection['id'],
+                favorite: isFavorite,
+                onOpen: () => open(connection),
+                onFavorite: () => favorite(connection),
+                onEdit: () => edit(connection),
+                onDelete: () => remove(connection),
+              );
+            },
+          ),
+        const SliverPadding(padding: EdgeInsets.only(bottom: DbmsSpacing.lg)),
       ],
     );
   }
+}
+
+class _ConnectionRow extends StatelessWidget {
+  const _ConnectionRow({
+    required this.connection,
+    required this.selected,
+    required this.favorite,
+    required this.onOpen,
+    required this.onFavorite,
+    required this.onEdit,
+    required this.onDelete,
+  });
+  final Json connection;
+  final bool selected;
+  final bool favorite;
+  final VoidCallback onOpen;
+  final VoidCallback onFavorite;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    selected: selected,
+    child: Container(
+      decoration: BoxDecoration(
+        color: selected
+            ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.07)
+            : null,
+        border: Border(
+          bottom: BorderSide(
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(
+        horizontal: DbmsSpacing.sm,
+        vertical: DbmsSpacing.xs,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: shad.GhostButton(
+              alignment: Alignment.centerLeft,
+              onPressed: onOpen,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: DbmsSpacing.sm),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.storage_outlined,
+                      size: 20,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: DbmsSpacing.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${connection['name']}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: DbmsSpacing.xs),
+                          Text(
+                            '${databaseTypes[connection['dbType']] ?? connection['dbType']} · ${connection['host'] ?? ''}:${connection['port'] ?? ''}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: DbmsSpacing.xs),
+                          Wrap(
+                            spacing: DbmsSpacing.sm,
+                            runSpacing: DbmsSpacing.xs,
+                            children: [
+                              if (connection['readOnly'] == true)
+                                Text(
+                                  'Solo lectura',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              if (connection['isProduction'] == true)
+                                Text(
+                                  'Producción',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color:
+                                        Theme.of(context).brightness ==
+                                            Brightness.dark
+                                        ? DbmsColors.warning
+                                        : Theme.of(context).colorScheme.error,
+                                  ),
+                                ),
+                              Text(
+                                'Explorar',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Theme.of(context).colorScheme.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: favorite ? 'Quitar de favoritas' : 'Agregar a favoritas',
+            child: SizedBox.square(
+              dimension: 44,
+              child: shad.GhostButton(
+                onPressed: onFavorite,
+                density: shad.ButtonDensity.icon,
+                child: Icon(
+                  favorite ? Icons.star : Icons.star_outline,
+                  size: 20,
+                  color: favorite
+                      ? (Theme.of(context).brightness == Brightness.dark
+                            ? DbmsColors.warning
+                            : Theme.of(context).colorScheme.primary)
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+          Builder(
+            builder: (context) => Tooltip(
+              message: 'Opciones de conexión',
+              child: SizedBox.square(
+                dimension: 44,
+                child: shad.GhostButton(
+                  density: shad.ButtonDensity.icon,
+                  onPressed: () => shad.showDropdown(
+                    context: context,
+                    follow: false,
+                    builder: (_) => shad.DropdownMenu(
+                      children: [
+                        shad.MenuButton(
+                          onPressed: (_) => onEdit(),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 32),
+                            child: const Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text('Editar'),
+                            ),
+                          ),
+                        ),
+                        shad.MenuButton(
+                          onPressed: (_) => onDelete(),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 32),
+                            child: const Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text('Eliminar'),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  child: const Icon(Icons.more_horiz, size: 20),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }

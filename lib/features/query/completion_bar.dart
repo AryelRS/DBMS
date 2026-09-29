@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/ui.dart';
 import 'sql_completion.dart';
 
 /// Barra horizontal de sugerencias de autocompletado, pegada al editor SQL.
@@ -31,12 +32,13 @@ class CompletionBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = enabled ? (result?.items ?? const []) : const [];
-    final colors = Theme.of(context).colorScheme;
     return Container(
-      height: 44,
+      height: 48,
       decoration: BoxDecoration(
-        color: colors.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(8),
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        border: Border(
+          top: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+        ),
       ),
       child: Row(
         children: [
@@ -44,7 +46,10 @@ class CompletionBar extends StatelessWidget {
             tooltip: enabled ? 'Desactivar sugerencias' : 'Activar sugerencias',
             iconSize: 20,
             onPressed: () => onToggle(!enabled),
-            icon: Icon(enabled ? Icons.lightbulb : Icons.lightbulb_outline),
+            icon: Icon(
+              Icons.lightbulb_outline,
+              color: enabled ? Theme.of(context).colorScheme.primary : null,
+            ),
           ),
           Expanded(
             child: !enabled
@@ -53,15 +58,15 @@ class CompletionBar extends StatelessWidget {
                 ? const _BarHint(text: 'Sin sugerencias en esta posición')
                 : ListView.separated(
                     scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    padding: const EdgeInsets.symmetric(vertical: 2),
                     itemCount: items.length,
                     separatorBuilder: (context, index) =>
                         const SizedBox(width: 6),
                     itemBuilder: (context, index) {
                       final item = items[index];
-                      return ActionChip(
-                        avatar: Icon(_iconFor(item), size: 16),
-                        label: Text(
+                      return DbmsButton(
+                        icon: Icon(_iconFor(item), size: 16),
+                        child: Text(
                           item.detail == null
                               ? item.label
                               : '${item.label} · ${item.detail}',
@@ -85,7 +90,10 @@ class _BarHint extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 4),
     child: Text(
       text,
-      style: Theme.of(context).textTheme.bodySmall,
+      style: TextStyle(
+        fontSize: 12,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
       overflow: TextOverflow.ellipsis,
     ),
   );

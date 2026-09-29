@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:dbms/core/database_gateway.dart';
 import 'package:dbms/core/workspace.dart';
+import 'package:dbms/core/ui.dart';
 import 'package:dbms/core/widgets.dart';
 import 'package:dbms/features/query/query_page.dart';
 import 'package:flutter/material.dart';
@@ -72,7 +73,7 @@ void main() {
         find.widgetWithText(TextField, 'Consulta SQL'),
         'SELECT 1',
       );
-      await tester.tap(find.widgetWithText(FilledButton, 'Ejecutar'));
+      await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar'));
       await tester.pump();
       workspace.select('two');
       await tester.pump();
@@ -94,7 +95,7 @@ void main() {
         find.widgetWithText(TextField, 'Consulta SQL'),
         'SELECT 1',
       );
-      await tester.tap(find.widgetWithText(FilledButton, 'Ejecutar'));
+      await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar'));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.widgetWithText(TextField, 'Consulta SQL'),

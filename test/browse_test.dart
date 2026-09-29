@@ -1,5 +1,9 @@
 import 'package:dbms/core/database_gateway.dart';
 import 'package:dbms/core/workspace.dart';
+import 'package:dbms/core/app_theme.dart';
+import 'package:dbms/core/ui.dart';
+import 'package:dbms/features/browse/database_explorer.dart';
+import 'package:shadcn_flutter/shadcn_flutter.dart' as shad;
 import 'package:dbms/features/browse/browse_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,6 +71,40 @@ class RelationalBrowseGateway implements DatabaseGateway {
 }
 
 void main() {
+  testWidgets(
+    'selector de conexión del explorador funciona en Android compacto',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final workspace = Workspace(BrowseGateway())
+        ..connections = [
+          {'id': 'uno', 'name': 'Primera', 'dbType': 'etcd'},
+          {'id': 'dos', 'name': 'Segunda', 'dbType': 'etcd'},
+        ]
+        ..selectedId = 'uno';
+      await tester.pumpWidget(
+        shad.ShadcnApp(
+          builder: (_, child) => shad.DrawerOverlay(child: child!),
+          theme: DbmsTheme.shadcn(Brightness.dark),
+          materialTheme: DbmsTheme.material(Brightness.dark),
+          menuHandler: const shad.PopoverOverlayHandler(),
+          popoverHandler: const shad.PopoverOverlayHandler(),
+          home: Scaffold(body: BrowsePage(workspace: workspace)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(shad.Select<String>));
+      await tester.pumpAndSettle();
+      expect(find.text('Segunda'), findsOneWidget);
+      await tester.tap(find.text('Segunda'));
+      await tester.pumpAndSettle();
+      expect(workspace.selectedId, 'dos');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('etcd avisa del límite cuando quedan claves sin paginar', (
     tester,
   ) async {
@@ -76,12 +114,17 @@ void main() {
       ]
       ..selectedId = 'etcd';
     await tester.pumpWidget(
-      MaterialApp(
+      shad.ShadcnApp(
+        builder: (_, child) => shad.DrawerOverlay(child: child!),
+        menuHandler: const shad.PopoverOverlayHandler(),
+        popoverHandler: const shad.PopoverOverlayHandler(),
+        theme: DbmsTheme.shadcn(Brightness.dark),
+        materialTheme: DbmsTheme.material(Brightness.dark),
         home: Scaffold(body: BrowsePage(workspace: workspace)),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Cargar datos'));
+    await tester.tap(find.widgetWithText(DbmsButton, 'Cargar datos'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Hay más resultados'), findsOneWidget);
     expect(find.text('Siguiente página'), findsNothing);
@@ -104,12 +147,17 @@ void main() {
       ]
       ..selectedId = 'c1';
     await tester.pumpWidget(
-      MaterialApp(
+      shad.ShadcnApp(
+        builder: (_, child) => shad.DrawerOverlay(child: child!),
+        menuHandler: const shad.PopoverOverlayHandler(),
+        popoverHandler: const shad.PopoverOverlayHandler(),
+        theme: DbmsTheme.shadcn(Brightness.dark),
+        materialTheme: DbmsTheme.material(Brightness.dark),
         home: Scaffold(body: BrowsePage(workspace: workspace)),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Cargar datos'));
+    await tester.tap(find.widgetWithText(DbmsButton, 'Cargar datos'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('basedatos'));
     await tester.pumpAndSettle();
@@ -131,14 +179,14 @@ void main() {
       expect(find.text('Tabla'), findsNWidgets(49));
       expect(
         find.descendant(
-          of: find.widgetWithText(ListTile, 'tabla_0'),
+          of: find.widgetWithText(ExplorerRow, 'tabla_0'),
           matching: find.byIcon(Icons.visibility_outlined),
         ),
         findsOneWidget,
       );
       expect(
         find.descendant(
-          of: find.widgetWithText(ListTile, 'tabla_1'),
+          of: find.widgetWithText(ExplorerRow, 'tabla_1'),
           matching: find.byIcon(Icons.table_chart_outlined),
         ),
         findsOneWidget,
@@ -202,8 +250,8 @@ void main() {
           )
           .length;
       final callsBefore = tablesListCalls();
-      expect(find.widgetWithText(FilledButton, 'Nueva tabla'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, 'Nueva tabla'));
+      expect(find.widgetWithText(DbmsButton, 'Nueva tabla'), findsOneWidget);
+      await tester.tap(find.widgetWithText(DbmsButton, 'Nueva tabla'));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(AppBar, 'Nueva tabla'), findsOneWidget);
       await tester.pageBack();
@@ -228,16 +276,21 @@ void main() {
         ]
         ..selectedId = 'c1';
       await tester.pumpWidget(
-        MaterialApp(
+        shad.ShadcnApp(
+          builder: (_, child) => shad.DrawerOverlay(child: child!),
+          menuHandler: const shad.PopoverOverlayHandler(),
+          popoverHandler: const shad.PopoverOverlayHandler(),
+          theme: DbmsTheme.shadcn(Brightness.dark),
+          materialTheme: DbmsTheme.material(Brightness.dark),
           home: Scaffold(body: BrowsePage(workspace: readOnlyWorkspace)),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, 'Cargar datos'));
+      await tester.tap(find.widgetWithText(DbmsButton, 'Cargar datos'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('basedatos'));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(FilledButton, 'Nueva tabla'), findsNothing);
+      expect(find.widgetWithText(DbmsButton, 'Nueva tabla'), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       final sqlServerWorkspace = Workspace(gateway)
@@ -246,12 +299,17 @@ void main() {
         ]
         ..selectedId = 'c2';
       await tester.pumpWidget(
-        MaterialApp(
+        shad.ShadcnApp(
+          builder: (_, child) => shad.DrawerOverlay(child: child!),
+          menuHandler: const shad.PopoverOverlayHandler(),
+          popoverHandler: const shad.PopoverOverlayHandler(),
+          theme: DbmsTheme.shadcn(Brightness.dark),
+          materialTheme: DbmsTheme.material(Brightness.dark),
           home: Scaffold(body: BrowsePage(workspace: sqlServerWorkspace)),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, 'Cargar datos'));
+      await tester.tap(find.widgetWithText(DbmsButton, 'Cargar datos'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('basedatos'));
       await tester.pumpAndSettle();
@@ -259,7 +317,7 @@ void main() {
       await tester.tap(find.text('public'));
       await tester.pumpAndSettle();
       expect(find.text('Tablas'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, 'Nueva tabla'), findsNothing);
+      expect(find.widgetWithText(DbmsButton, 'Nueva tabla'), findsNothing);
     },
   );
 }

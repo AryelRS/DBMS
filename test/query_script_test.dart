@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:dbms/core/database_gateway.dart';
 import 'package:dbms/core/workspace.dart';
+import 'package:dbms/core/ui.dart';
 import 'package:dbms/features/query/query_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -120,7 +121,7 @@ void main() {
         find.widgetWithText(TextField, 'Consulta SQL'),
         'SELECT 1;\nSELECT 2;',
       );
-      await tester.tap(find.widgetWithText(OutlinedButton, 'Ejecutar script'));
+      await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar script'));
       await tester.pumpAndSettle();
       final request = gateway.calls
           .singleWhere((call) => call.$1 == 'script')
@@ -143,7 +144,7 @@ void main() {
         find.widgetWithText(TextField, 'Consulta SQL'),
         'SELECT 1;\nSELECT ROTO;',
       );
-      await tester.tap(find.widgetWithText(OutlinedButton, 'Ejecutar script'));
+      await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar script'));
       await tester.pumpAndSettle();
       expect(find.textContaining('2 sentencias ejecutadas'), findsOneWidget);
       expect(
@@ -176,9 +177,12 @@ void main() {
         find.widgetWithText(TextField, 'Consulta SQL'),
         'DELETE FROM a; DELETE FROM b;',
       );
-      await tester.tap(find.byType(SwitchListTile).first);
+      await tester.tap(find.byTooltip('Opciones de consulta'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(OutlinedButton, 'Ejecutar script'));
+      await tester.tap(find.byType(SwitchListTile).first);
+      await tester.tap(find.byTooltip('Cerrar opciones'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar script'));
       await tester.pumpAndSettle();
       expect(gateway.calls.where((call) => call.$1 == 'script'), isEmpty);
       final confirm = find.widgetWithText(FilledButton, 'Confirmar');
@@ -208,10 +212,10 @@ void main() {
       find.widgetWithText(TextField, 'Consulta SQL'),
       'SELECT 1; SELECT 2;',
     );
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Ejecutar script'));
+    await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar script'));
     await tester.pump();
-    expect(find.widgetWithText(OutlinedButton, 'Cancelar'), findsOneWidget);
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Cancelar'));
+    expect(find.widgetWithText(DbmsButton, 'Cancelar'), findsOneWidget);
+    await tester.tap(find.widgetWithText(DbmsButton, 'Cancelar'));
     await tester.pump();
     final cancelCall = gateway.calls.singleWhere((call) => call.$1 == 'cancel');
     expect(cancelCall.$2['executionId'], isNotNull);
@@ -229,13 +233,17 @@ void main() {
       find.widgetWithText(TextField, 'Consulta SQL'),
       'SELECT 1; SELECT 2;',
     );
+    await tester.tap(find.byTooltip('Opciones de consulta'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Parámetros JSON'));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.widgetWithText(TextField, 'Valores de parámetros'),
       '{"x":1}',
     );
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Ejecutar script'));
+    await tester.tap(find.byTooltip('Cerrar opciones'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar script'));
     await tester.pumpAndSettle();
     expect(gateway.calls.where((call) => call.$1 == 'script'), isEmpty);
     expect(
@@ -259,7 +267,7 @@ void main() {
       baseOffset: start,
       extentOffset: start + 'SELECT 2'.length,
     );
-    await tester.tap(find.widgetWithText(FilledButton, 'Ejecutar'));
+    await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar'));
     await tester.pumpAndSettle();
     final request = gateway.calls.singleWhere((call) => call.$1 == 'query').$2;
     expect(request['sql'], 'SELECT 2');
@@ -277,7 +285,7 @@ void main() {
     final controller = sqlController(tester);
     final offset = controller.text.indexOf('SELECT 2') + 3;
     controller.selection = TextSelection.collapsed(offset: offset);
-    await tester.tap(find.widgetWithText(FilledButton, 'Ejecutar'));
+    await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar'));
     await tester.pumpAndSettle();
     final request = gateway.calls.singleWhere((call) => call.$1 == 'query').$2;
     expect(request['sql'], 'SELECT 2');
@@ -312,16 +320,11 @@ void main() {
       find.widgetWithText(TextField, 'Consulta SQL'),
       'SELECT 1;\nSELECT 2;\nSELECT 3;',
     );
+    await tester.tap(find.byTooltip('Opciones de consulta'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(SwitchListTile).first);
     await tester.pumpAndSettle();
-    // Con el editor enfocado, la barra de sugerencias ocupa el pie y
-    // «Opciones de script» queda fuera del viewport: hace falta desplazar.
-    await tester.scrollUntilVisible(
-      find.text('Opciones de script'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Opciones de script'));
     await tester.tap(find.text('Opciones de script'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -329,13 +332,13 @@ void main() {
     addTearDown(tester.view.resetViewInsets);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    await tester.scrollUntilVisible(
-      find.widgetWithText(OutlinedButton, 'Ejecutar script'),
-      300,
-      scrollable: find.byType(Scrollable).first,
+    await tester.ensureVisible(find.byTooltip('Cerrar opciones'));
+    await tester.tap(find.byTooltip('Cerrar opciones'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.widgetWithText(DbmsButton, 'Ejecutar script'),
     );
-    expect(tester.takeException(), isNull);
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Ejecutar script'));
+    await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar script'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     // La confirmación de escritura tampoco desborda y no exige nombre
@@ -345,12 +348,11 @@ void main() {
     await tester.tap(confirm);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    // Las tarjetas de resultado (con tabla y error) tampoco desbordan.
-    await tester.scrollUntilVisible(
-      find.textContaining('sentencias ejecutadas'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
+    // La vista compacta cambia a resultados y el SQL permanece al volver.
+    expect(find.textContaining('sentencias ejecutadas'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Consulta'));
+    await tester.pumpAndSettle();
+    expect(sqlController(tester).text, 'SELECT 1;\nSELECT 2;\nSELECT 3;');
   });
 }

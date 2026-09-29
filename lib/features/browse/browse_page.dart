@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:shadcn_flutter/shadcn_flutter.dart' as shad;
+import '../../core/app_theme.dart';
+import '../../core/ui.dart';
+import 'database_explorer.dart';
 import '../../core/database_gateway.dart';
 import '../../core/workspace.dart';
 import '../../core/widgets.dart';
@@ -273,6 +277,7 @@ class _BrowsePageState extends State<BrowsePage> {
               ? 'databases'
               : 'schemas';
           schema = '';
+          if (level == 'databases') database = '';
         case 'documents':
           level = 'collections';
           collection = '';
@@ -308,31 +313,62 @@ class _BrowsePageState extends State<BrowsePage> {
     return ListView(
       children: [
         Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(DbmsSpacing.lg),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 'Explorador',
-                style: Theme.of(context).textTheme.headlineMedium,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                isExpanded: true,
+              shad.Select<String>(
                 key: ValueKey(workspace.selectedId),
-                initialValue: workspace.selectedId,
-                decoration: const InputDecoration(labelText: 'Conexión'),
-                items: workspace.connections
-                    .map(
-                      (item) => DropdownMenuItem<String>(
-                        value: item['id'] as String,
-                        child: Text(
-                          '${item['name']} · ${databaseTypes[item['dbType']]}',
+                value: workspace.selectedId,
+                enabled: !busy,
+                constraints: const BoxConstraints(
+                  minHeight: 48,
+                  minWidth: double.infinity,
+                ),
+                popupConstraints: const BoxConstraints(maxHeight: 300),
+                itemBuilder: (_, id) {
+                  final item = workspace.connections.firstWhere(
+                    (item) => item['id'] == id,
+                  );
+                  return Text(
+                    '${item['name']} · ${databaseTypes[item['dbType']]}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  );
+                },
+                popup: shad.SelectPopup(
+                  items: shad.SelectItemList(
+                    children: [
+                      for (final item in workspace.connections)
+                        shad.SelectItemButton<String>(
+                          value: item['id'] as String,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 44),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                '${item['name']}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                    )
-                    .toList(),
-                onChanged: busy ? null : workspace.select,
+                    ],
+                  ),
+                ).call,
+                onChanged: (value) {
+                  workspace.select(value);
+                  setState(reset);
+                },
               ),
               const SizedBox(height: 16),
               Wrap(
@@ -347,7 +383,10 @@ class _BrowsePageState extends State<BrowsePage> {
                     ),
                   Text(
                     type == 'redis' || type == 'etcd' ? 'Claves' : label,
-                    style: Theme.of(context).textTheme.titleLarge,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   Text(
                     [
@@ -364,7 +403,7 @@ class _BrowsePageState extends State<BrowsePage> {
                 runSpacing: 8,
                 children: [
                   if (isRelational(connection))
-                    OutlinedButton.icon(
+                    DbmsButton(
                       onPressed: busy
                           ? null
                           : () => Navigator.of(context).push(
@@ -378,62 +417,80 @@ class _BrowsePageState extends State<BrowsePage> {
                                 ),
                               ),
                             ),
-                      icon: const Icon(Icons.monitor_heart_outlined),
-                      label: const Text('Diagnósticos'),
+                      icon: const Icon(Icons.monitor_heart_outlined, size: 18),
+                      child: const Text('Diagnósticos'),
                     ),
                   if (isRelational(connection) &&
                       level == 'tables' &&
                       connection['readOnly'] != true &&
                       supportsTableDesigner(type))
-                    FilledButton.icon(
+                    DbmsButton(
+                      primary: true,
                       onPressed: busy ? null : newTable,
-                      icon: const Icon(Icons.add),
-                      label: const Text('Nueva tabla'),
+                      icon: const Icon(Icons.add, size: 18),
+                      child: const Text('Nueva tabla'),
                     ),
                   if (!isRelational(connection) &&
                       connection['readOnly'] != true &&
                       (type != 'mongodb' || level == 'documents'))
-                    FilledButton.icon(
+                    DbmsButton(
+                      primary: true,
                       onPressed: busy ? null : () => editNoSql(),
-                      icon: const Icon(Icons.add),
-                      label: Text(
+                      icon: const Icon(Icons.add, size: 18),
+                      child: Text(
                         type == 'mongodb' ? 'Nuevo documento' : 'Nueva clave',
                       ),
                     ),
                 ],
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: filter,
-                enabled: !busy,
-                onSubmitted: (_) => load(),
-                decoration: InputDecoration(
-                  prefixIcon: const Icon(Icons.search),
-                  labelText: type == 'redis'
-                      ? 'Patrón de claves (por ejemplo, usuario:*)'
-                      : type == 'etcd'
-                      ? 'Prefijo de claves'
-                      : type == 'mongodb' && level == 'documents'
-                      ? 'Filtro JSON (opcional)'
-                      : 'Filtro de nombre',
-                  suffixIcon: IconButton(
-                    tooltip: 'Cargar datos',
-                    onPressed: busy ? null : load,
-                    icon: const Icon(Icons.refresh),
+              Row(
+                children: [
+                  Expanded(
+                    child: shad.TextField(
+                      controller: filter,
+                      enabled: !busy,
+                      onSubmitted: (_) => load(),
+                      padding: const EdgeInsets.all(12),
+                      features: const [
+                        shad.InputFeature.leading(Icon(Icons.search, size: 18)),
+                      ],
+                      placeholder: Text(
+                        type == 'redis'
+                            ? 'Patrón de claves: usuario:*'
+                            : type == 'etcd'
+                            ? 'Prefijo de claves'
+                            : type == 'mongodb' && level == 'documents'
+                            ? 'Filtro JSON (opcional)'
+                            : 'Filtrar por nombre',
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: DbmsSpacing.sm),
+                  Tooltip(
+                    message: 'Cargar datos',
+                    child: SizedBox.square(
+                      dimension: 48,
+                      child: shad.GhostButton(
+                        density: shad.ButtonDensity.icon,
+                        onPressed: busy ? null : load,
+                        child: const Icon(Icons.refresh, size: 20),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
         ),
-        if (busy) const LinearProgressIndicator(),
+        if (busy) const shad.LinearProgressIndicator(),
         SizedBox(
           child: error != null
               ? EmptyState(
                   icon: Icons.error_outline,
                   title: 'No pudimos cargar los datos',
                   message: error!,
-                  action: OutlinedButton(
+                  action: DbmsButton(
                     onPressed: load,
                     child: const Text('Reintentar'),
                   ),
@@ -443,10 +500,11 @@ class _BrowsePageState extends State<BrowsePage> {
                   icon: Icons.travel_explore,
                   title: 'Todo listo para explorar',
                   message: 'Carga los datos de la conexión seleccionada.',
-                  action: FilledButton.icon(
+                  action: DbmsButton(
+                    primary: true,
                     onPressed: busy ? null : load,
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Cargar datos'),
+                    icon: const Icon(Icons.refresh, size: 18),
+                    child: const Text('Cargar datos'),
                   ),
                 )
               : entries!.isEmpty
@@ -459,7 +517,9 @@ class _BrowsePageState extends State<BrowsePage> {
               : ListView.separated(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: DbmsSpacing.lg,
+                  ),
                   itemCount: entries!.length,
                   separatorBuilder: (_, _) => const Divider(height: 1),
                   itemBuilder: (context, index) {
@@ -478,34 +538,21 @@ class _BrowsePageState extends State<BrowsePage> {
                         : entry is Map
                         ? '${entry['data_type'] ?? entry['value'] ?? ''}'
                         : '';
-                    return ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      leading: Icon(
-                        type == 'redis' || type == 'etcd'
-                            ? Icons.key
-                            : level == 'documents'
-                            ? Icons.description_outlined
-                            : level == 'tables' && isView
-                            ? Icons.visibility_outlined
-                            : Icons.table_chart_outlined,
-                      ),
-                      title: Text(
-                        title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: subtitle.isEmpty
-                          ? null
-                          : Text(
-                              subtitle,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: busy ? null : () => open(entry),
+                    return ExplorerRow(
+                      title: title,
+                      subtitle: subtitle.isEmpty ? null : subtitle,
+                      icon: type == 'redis' || type == 'etcd'
+                          ? Icons.key_outlined
+                          : level == 'documents'
+                          ? Icons.description_outlined
+                          : level == 'tables' && isView
+                          ? Icons.visibility_outlined
+                          : level == 'databases'
+                          ? Icons.storage_outlined
+                          : level == 'schemas'
+                          ? Icons.folder_outlined
+                          : Icons.table_chart_outlined,
+                      onPressed: busy ? null : () => open(entry),
                     );
                   },
                 ),
@@ -520,7 +567,7 @@ class _BrowsePageState extends State<BrowsePage> {
         if (more)
           Padding(
             padding: const EdgeInsets.all(12),
-            child: OutlinedButton(
+            child: DbmsButton(
               onPressed: busy ? null : () => load(next: true),
               child: const Text('Siguiente página'),
             ),
@@ -531,7 +578,10 @@ class _BrowsePageState extends State<BrowsePage> {
             isRelational(connection)
                 ? 'Toca una tabla o vista para ver sus datos; la edición depende de la conexión y de si tiene clave primaria.'
                 : 'Exploración de claves y documentos. Toca un elemento para verlo o editarlo según los permisos de la conexión.',
-            style: const TextStyle(fontSize: 12),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
         ),
       ],

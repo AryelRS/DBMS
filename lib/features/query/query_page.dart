@@ -1,5 +1,10 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../core/adaptive.dart';
+import '../../core/app_theme.dart';
+import '../../core/ui.dart';
+import '../browse/browse_page.dart';
 import '../../core/database_gateway.dart';
 import '../../core/workspace.dart';
 import '../../core/widgets.dart';
@@ -13,13 +18,14 @@ import 'sql_metadata_cache.dart';
 import 'completion_bar.dart';
 
 class QueryPage extends StatefulWidget {
-  const QueryPage({super.key, required this.workspace});
+  const QueryPage({super.key, required this.workspace, this.workspaceSize});
   final Workspace workspace;
+  final WorkspaceSize? workspaceSize;
   @override
-  State<QueryPage> createState() => _QueryPageState();
+  State<QueryPage> createState() => QueryPageState();
 }
 
-class _QueryPageState extends State<QueryPage> {
+class QueryPageState extends State<QueryPage> {
   final sql = TextEditingController();
   final sqlFocus = FocusNode();
   final sqlFieldKey = GlobalKey();
@@ -42,6 +48,23 @@ class _QueryPageState extends State<QueryPage> {
   late final metadataCache = SqlMetadataCache(widget.workspace.gateway);
   bool suggestionsEnabled = true;
   SqlCompletionResult? completion;
+  int selectedPanel = 0;
+  bool splitPanels = false;
+  bool structureVisited = false;
+
+  void focusEditor() {
+    setState(() => selectedPanel = 0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) sqlFocus.requestFocus();
+    });
+  }
+
+  void _revealResults() {
+    if (!splitPanels) {
+      selectedPanel = 1;
+      sqlFocus.unfocus();
+    }
+  }
 
   @override
   void initState() {
@@ -231,6 +254,7 @@ class _QueryPageState extends State<QueryPage> {
           result = data;
           offset = targetOffset;
           executedRequest = request;
+          _revealResults();
         });
       }
     } catch (exception) {
@@ -238,7 +262,10 @@ class _QueryPageState extends State<QueryPage> {
       if (mounted &&
           generation == requestGeneration &&
           widget.workspace.selectedId == request['connectionId']) {
-        setState(() => error = failure);
+        setState(() {
+          error = failure;
+          _revealResults();
+        });
       }
     } finally {
       if (!next && !explain) {
@@ -370,14 +397,20 @@ class _QueryPageState extends State<QueryPage> {
       if (mounted &&
           generation == requestGeneration &&
           widget.workspace.selectedId == request['connectionId']) {
-        setState(() => scriptResult = data);
+        setState(() {
+          scriptResult = data;
+          _revealResults();
+        });
       }
     } catch (exception) {
       failure = exception.toString();
       if (mounted &&
           generation == requestGeneration &&
           widget.workspace.selectedId == request['connectionId']) {
-        setState(() => error = failure);
+        setState(() {
+          error = failure;
+          _revealResults();
+        });
       }
     } finally {
       try {
@@ -414,7 +447,7 @@ class _QueryPageState extends State<QueryPage> {
     final start = statement.start.clamp(0, length).toInt();
     final end = statement.end.clamp(0, length).toInt();
     sql.selection = TextSelection(baseOffset: start, extentOffset: end);
-    sqlFocus.requestFocus();
+    focusEditor();
     final fieldContext = sqlFieldKey.currentContext;
     if (fieldContext != null) {
       Scrollable.ensureVisible(
@@ -698,6 +731,7 @@ class _QueryPageState extends State<QueryPage> {
         scriptResult = null;
         scriptStatements = null;
         writeMode = false;
+        selectedPanel = 0;
       });
     }
   }
@@ -725,6 +759,7 @@ class _QueryPageState extends State<QueryPage> {
     // reinicio anterior: llega con su propia base y esquema.
     final draft = workspace.takeQueryDraft();
     if (draft != null) {
+      selectedPanel = 0;
       sql.text = '${draft['sql'] ?? ''}';
       database.text = '${draft['database'] ?? ''}';
       schema.text = '${draft['schema'] ?? ''}';
@@ -751,351 +786,891 @@ class _QueryPageState extends State<QueryPage> {
             'Usa Explorar para consultar claves y documentos. La consola SQL está disponible para PostgreSQL, MySQL y SQL Server.',
       );
     }
-    final canWrite = connection['readOnly'] != true;
-    final form = ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Text('Consola SQL', style: Theme.of(context).textTheme.headlineMedium),
-        const SizedBox(height: 16),
-        DropdownButtonFormField<String>(
-          isExpanded: true,
-          initialValue: workspace.selectedId,
-          key: ValueKey(workspace.selectedId),
-          decoration: const InputDecoration(labelText: 'Conexión'),
-          items: workspace.connections
-              .where(isRelational)
-              .map(
-                (item) => DropdownMenuItem<String>(
-                  value: item['id'] as String,
-                  child: Text('${item['name']}'),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size =
+            widget.workspaceSize ?? workspaceSizeFor(constraints.maxWidth);
+        splitPanels =
+            size == WorkspaceSize.expanded && constraints.maxHeight >= 400;
+        final showContext = constraints.maxHeight >= 330;
+        final editor = _editor(showContext: showContext);
+        final results = _results();
+        return CallbackShortcuts(
+          bindings: {
+            const SingleActivator(
+              LogicalKeyboardKey.enter,
+              control: true,
+            ): () =>
+                execute(),
+            const SingleActivator(
+              LogicalKeyboardKey.keyL,
+              control: true,
+              shift: true,
+            ): formatCurrentSql,
+          },
+          child: ColoredBox(
+            color: Theme.of(context).scaffoldBackgroundColor,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _toolbar(connection),
+                if (!splitPanels) _panelTabs(),
+                Expanded(
+                  child: splitPanels
+                      ? Column(
+                          children: [
+                            Expanded(flex: 5, child: editor),
+                            Divider(
+                              height: 1,
+                              color: Theme.of(context).colorScheme.outline,
+                            ),
+                            Expanded(flex: 5, child: results),
+                          ],
+                        )
+                      : IndexedStack(
+                          index: selectedPanel,
+                          children: [
+                            editor,
+                            results,
+                            // La exploración comparte su estado mientras cambia
+                            // la pestaña y solo carga metadatos al abrirla.
+                            if (structureVisited)
+                              BrowsePage(workspace: workspace)
+                            else
+                              const SizedBox.shrink(),
+                          ],
+                        ),
                 ),
-              )
-              .toList(),
-          onChanged: running ? null : workspace.select,
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            SizedBox(
-              width: 260,
-              child: TextField(
-                controller: database,
-                enabled: !running,
-                decoration: const InputDecoration(labelText: 'Base de datos'),
-              ),
-            ),
-            SizedBox(
-              width: 220,
-              child: TextField(
-                controller: schema,
-                enabled: !running,
-                decoration: const InputDecoration(
-                  labelText: 'Esquema (opcional)',
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          key: sqlFieldKey,
-          controller: sql,
-          focusNode: sqlFocus,
-          minLines: 6,
-          maxLines: 15,
-          enabled: !running,
-          autocorrect: false,
-          enableSuggestions: false,
-          style: const TextStyle(fontFamily: 'monospace', fontSize: 14),
-          decoration: const InputDecoration(
-            labelText: 'Consulta SQL',
-            hintText: 'SELECT * FROM mi_tabla LIMIT 50;',
-          ),
-        ),
-        ExpansionTile(
-          title: const Text('Parámetros JSON'),
-          subtitle: const Text(
-            'Usa :nombre, \${nombre} o {{nombre}} en el SQL. Solo se aplican '
-            'a «Ejecutar»; un script los ignora.',
-          ),
-          tilePadding: EdgeInsets.zero,
-          children: [
-            TextField(
-              controller: parameters,
-              enabled: !running,
-              minLines: 2,
-              maxLines: 8,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: const InputDecoration(
-                labelText: 'Valores de parámetros',
-                hintText: '{"nombre": "ejemplo"}',
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-        ),
-        if (canWrite)
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Permitir escritura'),
-            subtitle: const Text('Cada ejecución requiere confirmación.'),
-            value: writeMode,
-            onChanged: running
-                ? null
-                : (value) => setState(() {
-                    writeMode = value;
-                    if (!value) transactionMode = false;
-                  }),
-          )
-        else
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Text('🔒 Conexión protegida: solo lectura'),
-          ),
-        ExpansionTile(
-          title: const Text('Opciones de script'),
-          tilePadding: EdgeInsets.zero,
-          childrenPadding: EdgeInsets.zero,
-          children: [
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: const Text('Detener en el primer error'),
-              value: stopOnError,
-              onChanged: running
-                  ? null
-                  : (value) => setState(() => stopOnError = value ?? true),
-            ),
-            if (writeMode && canWrite)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Ejecutar en una transacción'),
-                subtitle: const Text(
-                  'MySQL/MariaDB confirma implícitamente las sentencias DDL: '
-                  'esos cambios no se revierten aunque la transacción falle.',
-                ),
-                value: transactionMode,
-                onChanged: running
-                    ? null
-                    : (value) => setState(() => transactionMode = value),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            FilledButton.icon(
-              onPressed: running ? null : execute,
-              icon: const Icon(Icons.play_arrow),
-              label: const Text('Ejecutar'),
-            ),
-            OutlinedButton.icon(
-              onPressed: running ? null : runScript,
-              icon: const Icon(Icons.playlist_play),
-              label: const Text('Ejecutar script'),
-            ),
-            if (['postgres', 'mysql'].contains(connection['dbType']))
-              OutlinedButton.icon(
-                onPressed: running ? null : () => execute(explain: true),
-                icon: const Icon(Icons.account_tree_outlined),
-                label: const Text('Plan de ejecución'),
-              ),
-            if (running)
-              OutlinedButton.icon(
-                onPressed: cancel,
-                icon: const Icon(Icons.stop),
-                label: const Text('Cancelar'),
-              ),
-            PopupMenuButton<String>(
-              tooltip: 'Más acciones',
-              enabled: !running,
-              onSelected: (value) => _handleMenuAction(value),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'format', child: Text('Formatear')),
-                PopupMenuItem(value: 'open', child: Text('Abrir .sql')),
-                PopupMenuItem(value: 'save', child: Text('Guardar .sql')),
-                PopupMenuItem(value: 'share', child: Text('Compartir .sql')),
-                PopupMenuItem(
-                  value: 'snippet',
-                  child: Text('Guardar en biblioteca'),
-                ),
-                PopupMenuItem(value: 'history', child: Text('Historial')),
-                PopupMenuItem(value: 'library', child: Text('Biblioteca')),
+                if (sqlFocus.hasFocus && (splitPanels || selectedPanel == 0))
+                  SafeArea(
+                    top: false,
+                    child: CompletionBar(
+                      result: running ? null : completion,
+                      enabled: suggestionsEnabled,
+                      onSelect: _applyCompletion,
+                      onToggle: (value) => setState(() {
+                        suggestionsEnabled = value;
+                        if (!value) completion = null;
+                      }),
+                    ),
+                  ),
               ],
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.more_horiz),
-                    SizedBox(width: 8),
-                    Text('Más'),
-                  ],
-                ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _toolbar(Json connection) => Container(
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surface,
+      border: Border(
+        bottom: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+    ),
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Row(
+        children: [
+          Tooltip(
+            message: 'Ejecutar · Ctrl+Enter',
+            child: DbmsButton(
+              primary: true,
+              onPressed: running ? null : execute,
+              icon: const Icon(Icons.play_arrow_outlined, size: 18),
+              child: const Text('Ejecutar'),
+            ),
+          ),
+          const SizedBox(width: 6),
+          if (running)
+            DbmsButton(
+              onPressed: cancel,
+              icon: const Icon(Icons.stop_outlined, size: 18),
+              child: const Text('Cancelar'),
+            ),
+          const SizedBox(width: 6),
+          _toolIcon(
+            'Formatear',
+            Icons.auto_fix_high_outlined,
+            running ? null : formatCurrentSql,
+          ),
+          _toolIcon('Historial', Icons.history_outlined, () => library(true)),
+          _toolIcon(
+            'Opciones de consulta',
+            Icons.tune_outlined,
+            () => _showOptions(connection),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Más acciones',
+            enabled: !running,
+            onSelected: _handleMenuAction,
+            icon: const Icon(Icons.more_horiz, size: 20),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'open', child: Text('Abrir .sql')),
+              PopupMenuItem(value: 'save', child: Text('Guardar .sql')),
+              PopupMenuItem(value: 'share', child: Text('Compartir .sql')),
+              PopupMenuItem(
+                value: 'snippet',
+                child: Text('Guardar en biblioteca'),
               ),
+              PopupMenuItem(value: 'library', child: Text('Biblioteca')),
+            ],
+          ),
+          const SizedBox(width: 6),
+          DbmsButton(
+            onPressed: running ? null : runScript,
+            icon: const Icon(Icons.playlist_play, size: 18),
+            child: const Text('Ejecutar script'),
+          ),
+          const SizedBox(width: 8),
+          Icon(
+            writeMode ? Icons.edit_outlined : Icons.lock_outline,
+            size: 14,
+            color: writeMode
+                ? DbmsColors.warning
+                : Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            writeMode ? 'Escritura con confirmación' : 'Solo lectura',
+            style: TextStyle(
+              fontSize: 12,
+              color: writeMode
+                  ? DbmsColors.warning
+                  : Theme.of(context).colorScheme.onSurfaceVariant,
             ),
-          ],
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+    ),
+  );
+
+  Widget _toolIcon(String label, IconData icon, VoidCallback? action) =>
+      Tooltip(
+        message: label,
+        child: DbmsButton(
+          onPressed: action,
+          child: Icon(icon, size: 18, semanticLabel: label),
         ),
-        const SizedBox(height: 20),
-        if (running) const LinearProgressIndicator(),
-        if (error != null)
-          Card(
-            color: Theme.of(context).colorScheme.errorContainer,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: SelectableText(error!),
-            ),
-          ),
-        if (result != null) ...[
-          Text(
-            'Resultados · ${result!['execution_time_ms'] ?? 0} ms',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '${result!['affected_rows'] ?? 0} filas afectadas · Página ${offset ~/ 50 + 1}',
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              PopupMenuButton<String>(
-                tooltip: 'Exportar la página visible',
-                onSelected: exportPage,
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    value: 'save-csv',
-                    child: Text('Guardar página CSV'),
+      );
+
+  Widget _panelTabs() => Container(
+    height: 48,
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surface,
+      border: Border(
+        bottom: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+    ),
+    child: Row(
+      children: [
+        for (final (index, title, icon) in const [
+          (0, 'Consulta', Icons.code_outlined),
+          (1, 'Resultados', Icons.table_chart_outlined),
+          (2, 'Estructura', Icons.account_tree_outlined),
+        ])
+          Expanded(
+            child: Semantics(
+              selected: selectedPanel == index,
+              child: InkWell(
+                onTap: () {
+                  if (index != 0) sqlFocus.unfocus();
+                  setState(() {
+                    selectedPanel = index;
+                    if (index == 2) structureVisited = true;
+                  });
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: selectedPanel == index
+                        ? Theme.of(
+                            context,
+                          ).colorScheme.primary.withValues(alpha: .09)
+                        : null,
+                    border: Border(
+                      bottom: BorderSide(
+                        color: selectedPanel == index
+                            ? Theme.of(context).colorScheme.primary
+                            : Colors.transparent,
+                        width: 2,
+                      ),
+                    ),
                   ),
-                  PopupMenuItem(
-                    value: 'save-json',
-                    child: Text('Guardar página JSON'),
-                  ),
-                  PopupMenuItem(
-                    value: 'share-csv',
-                    child: Text('Compartir página CSV'),
-                  ),
-                  PopupMenuItem(
-                    value: 'share-json',
-                    child: Text('Compartir página JSON'),
-                  ),
-                ],
-                child: const Padding(
-                  padding: EdgeInsets.all(12),
                   child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.ios_share),
-                      SizedBox(width: 8),
-                      Text('Exportar página'),
+                      Icon(
+                        icon,
+                        size: 16,
+                        color: selectedPanel == index
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: selectedPanel == index
+                                ? Theme.of(context).colorScheme.onSurface
+                                : Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
               ),
-              if (canExportFullResult)
-                OutlinedButton.icon(
-                  onPressed: exportFullResult,
-                  icon: const Icon(Icons.save_alt),
-                  label: const Text('Exportar todo el resultado'),
-                ),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _editor({required bool showContext}) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (showContext)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: Row(
+            children: [
+              Expanded(child: _contextField(database, 'Base de datos')),
+              const SizedBox(width: 8),
+              Expanded(child: _contextField(schema, 'Esquema (opcional)')),
             ],
           ),
-          QueryTable(result: result!),
-          if (result!['truncated'] == true)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                'El resultado alcanzó el límite de filas de esta página.',
-              ),
-            ),
-          if (result!['has_more'] == true && !writeMode)
-            Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton(
-                onPressed: running ? null : () => execute(next: true),
-                child: const Text('Siguiente página'),
-              ),
-            ),
-        ],
-        if (scriptResult != null)
-          ScriptResults(
-            result: scriptResult!,
-            statements: scriptStatements ?? const [],
-            onLocateError: _locateStatement,
+        ),
+      Expanded(
+        child: TextField(
+          key: sqlFieldKey,
+          controller: sql,
+          focusNode: sqlFocus,
+          expands: true,
+          minLines: null,
+          maxLines: null,
+          enabled: !running,
+          autocorrect: false,
+          enableSuggestions: false,
+          textAlignVertical: TextAlignVertical.top,
+          keyboardType: TextInputType.multiline,
+          style: TextStyle(
+            fontFamily: 'monospace',
+            fontSize: 14,
+            height: 1.6,
+            color: Theme.of(context).colorScheme.onSurface,
           ),
-      ],
-    );
-    // Bajo el editor, el teclado taparía la barra (sobre todo en horizontal):
-    // mientras se escribe queda fija al pie, justo encima del teclado.
-    return Column(
-      children: [
-        Expanded(child: form),
-        if (sqlFocus.hasFocus)
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-              child: CompletionBar(
-                result: running ? null : completion,
-                enabled: suggestionsEnabled,
-                onSelect: _applyCompletion,
-                onToggle: (value) => setState(() {
-                  suggestionsEnabled = value;
-                  if (!value) completion = null;
-                }),
+          decoration: InputDecoration(
+            labelText: 'Consulta SQL',
+            floatingLabelBehavior: FloatingLabelBehavior.always,
+            hintText: 'SELECT * FROM mi_tabla LIMIT 50;',
+            hintStyle: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            contentPadding: EdgeInsets.all(16),
+            filled: true,
+            fillColor: Theme.of(context).scaffoldBackgroundColor,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            disabledBorder: InputBorder.none,
+          ),
+        ),
+      ),
+    ],
+  );
+
+  Widget _contextField(TextEditingController controller, String label) =>
+      TextField(
+        controller: controller,
+        enabled: !running,
+        style: TextStyle(
+          fontSize: 12,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+        decoration: InputDecoration(
+          labelText: label,
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 12,
+          ),
+        ),
+      );
+
+  Future<void> _showOptions(Json connection) async {
+    sqlFocus.unfocus();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      constraints: const BoxConstraints(maxWidth: 600),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, updateSheet) {
+          void update(VoidCallback change) {
+            setState(change);
+            updateSheet(() {});
+          }
+
+          final canWrite = connection['readOnly'] != true;
+          return SmokedGlass(
+            child: SafeArea(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.viewInsetsOf(context).bottom,
+                ),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * .8,
+                  ),
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Opciones de consulta',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Cerrar opciones',
+                            onPressed: () => Navigator.pop(context),
+                            icon: const Icon(Icons.close, size: 20),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _contextField(database, 'Base de datos'),
+                      const SizedBox(height: 12),
+                      _contextField(schema, 'Esquema (opcional)'),
+                      const SizedBox(height: 12),
+                      ExpansionTile(
+                        title: const Text('Parámetros JSON'),
+                        subtitle: const Text(
+                          'Usa :nombre, \${nombre} o {{nombre}}. Se aplican a una sentencia.',
+                        ),
+                        tilePadding: EdgeInsets.zero,
+                        children: [
+                          TextField(
+                            controller: parameters,
+                            enabled: !running,
+                            minLines: 2,
+                            maxLines: 8,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 13,
+                            ),
+                            decoration: const InputDecoration(
+                              labelText: 'Valores de parámetros',
+                              hintText: '{"nombre": "ejemplo"}',
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                      ),
+                      if (canWrite)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Permitir escritura'),
+                          subtitle: const Text(
+                            'Cada ejecución requiere confirmación.',
+                          ),
+                          value: writeMode,
+                          onChanged: running
+                              ? null
+                              : (value) => update(() {
+                                  writeMode = value;
+                                  if (!value) transactionMode = false;
+                                }),
+                        )
+                      else
+                        const ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.lock_outline, size: 18),
+                          title: Text('Conexión protegida: solo lectura'),
+                        ),
+                      ExpansionTile(
+                        title: const Text('Opciones de script'),
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: EdgeInsets.zero,
+                        children: [
+                          CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            title: const Text('Detener en el primer error'),
+                            value: stopOnError,
+                            onChanged: running
+                                ? null
+                                : (value) =>
+                                      update(() => stopOnError = value ?? true),
+                          ),
+                          if (writeMode && canWrite)
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('Ejecutar en una transacción'),
+                              subtitle: const Text(
+                                'MySQL/MariaDB confirma el DDL implícitamente; esos cambios no se revierten.',
+                              ),
+                              value: transactionMode,
+                              onChanged: running
+                                  ? null
+                                  : (value) =>
+                                        update(() => transactionMode = value),
+                            ),
+                        ],
+                      ),
+                      if ([
+                        'postgres',
+                        'mysql',
+                      ].contains(connection['dbType'])) ...[
+                        const SizedBox(height: 12),
+                        DbmsButton(
+                          onPressed: running
+                              ? null
+                              : () {
+                                  Navigator.pop(context);
+                                  execute(explain: true);
+                                },
+                          icon: const Icon(
+                            Icons.account_tree_outlined,
+                            size: 18,
+                          ),
+                          child: const Text('Plan de ejecución'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
             ),
-          ),
-      ],
+          );
+        },
+      ),
     );
   }
+
+  Widget _results() => ColoredBox(
+    color: Theme.of(context).colorScheme.surface,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: Theme.of(context).colorScheme.outlineVariant,
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.table_chart_outlined,
+                size: 16,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                'Resultados',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  running
+                      ? 'Ejecutando…'
+                      : result != null
+                      ? '${(result!['rows'] as List? ?? []).length} filas · ${result!['execution_time_ms'] ?? 0} ms'
+                      : '',
+                  textAlign: TextAlign.end,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (running) const LinearProgressIndicator(minHeight: 2),
+        Expanded(
+          child: error == null && result == null && scriptResult == null
+              ? Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(20),
+                    child: Text(
+                      'Ejecuta una consulta para ver sus resultados.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                )
+              : ListView(
+                  key: const PageStorageKey('query-results'),
+                  padding: const EdgeInsets.only(bottom: 12),
+                  children: [
+                    if (error != null)
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.error.withValues(alpha: .08),
+                        child: SelectableText(
+                          error!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    if (result != null) ...[
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          children: [
+                            PopupMenuButton<String>(
+                              tooltip: 'Exportar la página visible',
+                              onSelected: exportPage,
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'save-csv',
+                                  child: Text('Guardar página CSV'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'save-json',
+                                  child: Text('Guardar página JSON'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'share-csv',
+                                  child: Text('Compartir página CSV'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'share-json',
+                                  child: Text('Compartir página JSON'),
+                                ),
+                              ],
+                              child: const Padding(
+                                padding: EdgeInsets.all(12),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.ios_share_outlined, size: 18),
+                                    SizedBox(width: 8),
+                                    Text('Exportar página'),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (canExportFullResult)
+                              DbmsButton(
+                                onPressed: exportFullResult,
+                                icon: const Icon(
+                                  Icons.save_alt_outlined,
+                                  size: 18,
+                                ),
+                                child: const Text('Exportar todo el resultado'),
+                              ),
+                          ],
+                        ),
+                      ),
+                      QueryTable(result: result!),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Text(
+                          '${result!['affected_rows'] ?? 0} filas afectadas · Página ${offset ~/ 50 + 1}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      if (result!['truncated'] == true)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          child: Text(
+                            'El resultado alcanzó el límite de filas de esta página.',
+                          ),
+                        ),
+                      if (result!['has_more'] == true && !writeMode)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: DbmsButton(
+                              onPressed: running
+                                  ? null
+                                  : () => execute(next: true),
+                              child: const Text('Siguiente página'),
+                            ),
+                          ),
+                        ),
+                    ],
+                    if (scriptResult != null)
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: ScriptResults(
+                          result: scriptResult!,
+                          statements: scriptStatements ?? const [],
+                          onLocateError: _locateStatement,
+                        ),
+                      ),
+                  ],
+                ),
+        ),
+      ],
+    ),
+  );
 }
 
-class QueryTable extends StatelessWidget {
+/// Resultados opacos y densos; el detalle conserva valores completos sin
+/// intentar editar una consulta arbitraria que puede no tener clave primaria.
+class QueryTable extends StatefulWidget {
   const QueryTable({super.key, required this.result});
   final Json result;
   @override
+  State<QueryTable> createState() => _QueryTableState();
+}
+
+class _QueryTableState extends State<QueryTable> {
+  int? selectedRow;
+
+  @override
+  void didUpdateWidget(QueryTable oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.result, widget.result)) selectedRow = null;
+  }
+
+  Future<void> _showRow(
+    int index,
+    List<String> columns,
+    List<dynamic> values,
+  ) async {
+    setState(() => selectedRow = index);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      constraints: const BoxConstraints(maxWidth: 600),
+      builder: (context) => SmokedGlass(
+        child: SafeArea(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(context).height * .8,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 8, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Fila ${index + 1}',
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Cerrar detalle',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close, size: 20),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListView.separated(
+                    padding: const EdgeInsets.all(20),
+                    itemCount: columns.length,
+                    separatorBuilder: (_, _) => Divider(
+                      height: 28,
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                    itemBuilder: (context, i) {
+                      final value = i < values.length ? values[i] : null;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            columns[i],
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          SelectableText(
+                            value == null ? 'NULL' : '$value',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontFamily: 'monospace',
+                              color: value == null
+                                  ? Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant
+                                  : Theme.of(context).colorScheme.onSurface,
+                              fontStyle: value == null
+                                  ? FontStyle.italic
+                                  : FontStyle.normal,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: DbmsButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Cerrar'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final columns = List<String>.from(result['columns'] ?? []);
-    final rows = (result['rows'] as List? ?? []);
+    final columns = List<String>.from(widget.result['columns'] ?? []);
+    final rows = widget.result['rows'] as List? ?? [];
     if (columns.isEmpty) {
       return const Padding(
         padding: EdgeInsets.all(16),
         child: Text('La operación no devolvió columnas.'),
       );
     }
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: DataTable(
-        columns: columns
-            .map((column) => DataColumn(label: Text(column)))
-            .toList(),
-        rows: rows
-            .map(
-              (row) => DataRow(
-                cells: List.generate(columns.length, (index) {
-                  final values = row as List;
-                  final value = index < values.length ? values[index] : null;
-                  return DataCell(
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 300),
-                      child: SelectableText(
-                        value == null ? 'NULL' : '$value',
-                        maxLines: 4,
-                      ),
-                    ),
-                  );
-                }),
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minWidth: constraints.maxWidth.isFinite ? constraints.maxWidth : 0,
+          ),
+          child: DataTable(
+            showCheckboxColumn: false,
+            headingRowHeight: 40,
+            dataRowMinHeight: 40,
+            dataRowMaxHeight: 40,
+            horizontalMargin: 12,
+            columnSpacing: 24,
+            dividerThickness: .5,
+            border: TableBorder(
+              verticalInside: BorderSide(
+                color: Theme.of(context).colorScheme.outlineVariant,
+                width: .5,
               ),
-            )
-            .toList(),
+              horizontalInside: BorderSide(
+                color: Theme.of(context).colorScheme.outlineVariant,
+                width: .5,
+              ),
+            ),
+            headingRowColor: WidgetStatePropertyAll(
+              Theme.of(context).colorScheme.surfaceContainerHighest,
+            ),
+            headingTextStyle: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            dataTextStyle: TextStyle(
+              fontSize: 13,
+              color: Theme.of(context).colorScheme.onSurface,
+            ),
+            columns: columns
+                .map((column) => DataColumn(label: Text(column)))
+                .toList(),
+            rows: [
+              for (var rowIndex = 0; rowIndex < rows.length; rowIndex++)
+                DataRow(
+                  selected: selectedRow == rowIndex,
+                  color: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.selected)) {
+                      return Theme.of(
+                        context,
+                      ).colorScheme.primary.withValues(alpha: .12);
+                    }
+                    if (states.contains(WidgetState.hovered)) {
+                      return Theme.of(
+                        context,
+                      ).colorScheme.surfaceContainerHighest;
+                    }
+                    return Theme.of(context).colorScheme.surface;
+                  }),
+                  onSelectChanged: (_) =>
+                      _showRow(rowIndex, columns, rows[rowIndex] as List),
+                  cells: List.generate(columns.length, (index) {
+                    final values = rows[rowIndex] as List;
+                    final value = index < values.length ? values[index] : null;
+                    return DataCell(
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          minWidth: 72,
+                          maxWidth: 300,
+                        ),
+                        child: Text(
+                          value == null ? 'NULL' : '$value',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: value == null
+                                ? Theme.of(context).colorScheme.onSurfaceVariant
+                                : Theme.of(context).colorScheme.onSurface,
+                            fontStyle: value == null
+                                ? FontStyle.italic
+                                : FontStyle.normal,
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

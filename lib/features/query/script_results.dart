@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import '../../core/database_gateway.dart';
+import '../../core/app_theme.dart';
 import 'query_page.dart' show QueryTable;
 import 'sql_script.dart';
 
-/// Resumen y tarjetas de resultados de un script ejecutado con `script`.
+/// Resumen y paneles de resultados de un script ejecutado con `script`.
 ///
 /// [statements] es la lista producida por [splitSqlScript] que generó el
 /// script enviado; se usa para mostrar la línea de cada sentencia y, al
@@ -61,13 +62,16 @@ class ScriptResults extends StatelessWidget {
       children: [
         Text(
           summary.toString(),
-          style: Theme.of(context).textTheme.titleMedium,
+          style: TextStyle(
+            fontSize: 13,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
         ),
         const SizedBox(height: 12),
         for (var i = 0; i < results.length; i++)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: _StatementCard(
+            child: _StatementPanel(
               index: i,
               entry: results[i],
               statement: i < statements.length ? statements[i] : null,
@@ -79,8 +83,8 @@ class ScriptResults extends StatelessWidget {
   }
 }
 
-class _StatementCard extends StatelessWidget {
-  const _StatementCard({
+class _StatementPanel extends StatelessWidget {
+  const _StatementPanel({
     required this.index,
     required this.entry,
     required this.statement,
@@ -104,12 +108,20 @@ class _StatementCard extends StatelessWidget {
     final extra = (entry['extra_results'] as num?)?.toInt() ?? 0;
     final canLocate =
         error != null && statement != null && onLocateError != null;
-    return Card(
-      color: error != null
-          ? Theme.of(context).colorScheme.errorContainer
-          : null,
+    return Container(
+      decoration: BoxDecoration(
+        color: error != null
+            ? Theme.of(context).colorScheme.error.withValues(alpha: .06)
+            : Theme.of(context).colorScheme.surface,
+        border: Border.all(
+          color: error != null
+              ? Theme.of(context).colorScheme.error.withValues(alpha: .25)
+              : Theme.of(context).colorScheme.outlineVariant,
+        ),
+        borderRadius: BorderRadius.circular(DbmsRadius.small),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -118,7 +130,11 @@ class _StatementCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     title,
-                    style: Theme.of(context).textTheme.titleSmall,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
                 // SelectableText absorbe los toques: la ubicación en el
@@ -133,7 +149,13 @@ class _StatementCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             if (error != null)
-              SelectableText(error)
+              SelectableText(
+                error,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontSize: 13,
+                ),
+              )
             else if (columns != null && columns.isNotEmpty)
               QueryTable(result: entry)
             else

@@ -1,4 +1,7 @@
 import 'package:dbms/app.dart';
+import 'package:dbms/core/ui.dart';
+import 'package:dbms/features/workspace/workspace_shell.dart';
+import 'package:shadcn_flutter/shadcn_flutter.dart' as shad;
 import 'package:dbms/core/database_gateway.dart';
 import 'package:dbms/features/connections/connection_form.dart';
 import 'package:flutter/material.dart';
@@ -68,10 +71,10 @@ void main() {
     tester,
   ) async {
     await launch(tester, FakeGateway(), const Size(390, 844));
-    expect(find.byType(NavigationBar), findsOneWidget);
-    expect(find.byType(NavigationRail), findsNothing);
-    expect(find.text('Servidor local'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).first, 'no existe');
+    expect(find.byType(CompactWorkspace), findsOneWidget);
+    expect(find.byType(ExpandedWorkspace), findsNothing);
+    expect(find.text('Servidor local'), findsWidgets);
+    await tester.enterText(find.byType(shad.TextField).first, 'no existe');
     await tester.pumpAndSettle();
     expect(find.text('No hay coincidencias'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -82,11 +85,11 @@ void main() {
     (tester) async {
       final gateway = FakeGateway();
       await launch(tester, gateway, const Size(1280, 800));
-      expect(find.byType(NavigationRail), findsOneWidget);
-      expect(find.byType(NavigationBar), findsNothing);
-      await tester.tap(find.widgetWithText(TextButton, 'Explorar'));
+      expect(find.byType(ExpandedWorkspace), findsOneWidget);
+      expect(find.byType(CompactWorkspace), findsNothing);
+      await tester.tap(find.text('Explorar').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, 'Cargar datos'));
+      await tester.tap(find.widgetWithText(DbmsButton, 'Cargar datos'));
       await tester.pumpAndSettle();
       expect(
         gateway.calls.any(
@@ -104,13 +107,13 @@ void main() {
   ) async {
     final gateway = FakeGateway();
     await launch(tester, gateway, const Size(1280, 1000));
-    await tester.tap(find.text('Consultas').last);
+    await tester.tap(find.byKey(const ValueKey('navigation-2')));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.widgetWithText(TextField, 'Consulta SQL'),
       "SELECT 'Hola'",
     );
-    await tester.tap(find.widgetWithText(FilledButton, 'Ejecutar'));
+    await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar'));
     await tester.pumpAndSettle();
     final query = gateway.calls.singleWhere((call) => call.$1 == 'query').$2;
     expect(query['readOnly'], isTrue);
@@ -126,15 +129,18 @@ void main() {
   ) async {
     final gateway = FakeGateway(production: true);
     await launch(tester, gateway, const Size(1280, 1000));
-    await tester.tap(find.text('Consultas').last);
+    await tester.tap(find.byKey(const ValueKey('navigation-2')));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.widgetWithText(TextField, 'Consulta SQL'),
       'DELETE FROM prueba',
     );
-    await tester.tap(find.byType(SwitchListTile).first);
+    await tester.tap(find.byTooltip('Opciones de consulta'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Ejecutar'));
+    await tester.tap(find.byType(SwitchListTile).first);
+    await tester.tap(find.byTooltip('Cerrar opciones'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar'));
     await tester.pumpAndSettle();
     expect(gateway.calls.where((call) => call.$1 == 'query'), isEmpty);
     final confirm = find.widgetWithText(FilledButton, 'Confirmar');
@@ -222,7 +228,7 @@ void main() {
     tester,
   ) async {
     await launch(tester, FakeGateway(), const Size(800, 360));
-    await tester.tap(find.text('Ajustes').last);
+    await tester.tap(find.byKey(const ValueKey('navigation-3')));
     await tester.pumpAndSettle();
     expect(find.text('Apariencia'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -237,14 +243,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await tester.dragUntilVisible(
-      find.text('Ajustes').last,
-      find.byType(NavigationRail),
+      find.byKey(const ValueKey('navigation-3')),
+      find
+          .ancestor(
+            of: find.byKey(const ValueKey('navigation-3')),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first,
       const Offset(0, -60),
     );
-    await tester.tap(find.text('Ajustes').last);
+    await tester.tap(find.byKey(const ValueKey('navigation-3')));
     await tester.pumpAndSettle();
     expect(
-      tester.widget<NavigationRail>(find.byType(NavigationRail)).selectedIndex,
+      tester.widget<WorkspaceShell>(find.byType(WorkspaceShell)).selected,
       3,
     );
     expect(tester.takeException(), isNull);
@@ -283,7 +294,7 @@ void main() {
       expect(draft['host'], 'db.local');
       expect(draft['sslMode'], 'verify-full');
       expect(draft['readOnly'], isTrue);
-      expect(find.text('Mis conexiones'), findsOneWidget);
+      expect(find.text('Conexiones'), findsWidgets);
       expect(tester.takeException(), isNull);
     },
   );

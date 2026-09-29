@@ -1,5 +1,6 @@
 import 'package:dbms/core/database_gateway.dart';
 import 'package:dbms/core/workspace.dart';
+import 'package:dbms/core/ui.dart';
 import 'package:dbms/features/query/completion_bar.dart';
 import 'package:dbms/features/query/query_page.dart';
 import 'package:flutter/material.dart';
@@ -104,7 +105,7 @@ void main() {
         expect(metadataCalls.first.$2['kind'], 'tables');
         expect(metadataCalls.first.$2['connectionId'], 'one');
 
-        final chip = find.widgetWithText(ActionChip, 'clientes · Tabla');
+        final chip = find.widgetWithText(DbmsButton, 'clientes · Tabla');
         expect(chip, findsOneWidget);
         await tester.tap(chip);
         await tester.pumpAndSettle();
@@ -128,7 +129,7 @@ void main() {
           'SELECT * FROM cli',
         );
         await tester.pumpAndSettle();
-        final chip = find.widgetWithText(ActionChip, 'clientes · Tabla');
+        final chip = find.widgetWithText(DbmsButton, 'clientes · Tabla');
         expect(chip, findsOneWidget);
         expect(tester.getRect(chip).bottom, lessThanOrEqualTo(700 - 300));
         FocusManager.instance.primaryFocus?.unfocus();
@@ -147,14 +148,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.widgetWithText(ActionChip, 'clientes · Tabla'),
+        find.widgetWithText(DbmsButton, 'clientes · Tabla'),
         findsOneWidget,
       );
 
       await tester.tap(find.byTooltip('Desactivar sugerencias'));
       await tester.pumpAndSettle();
       expect(find.text('Sugerencias desactivadas'), findsOneWidget);
-      expect(find.byType(ActionChip), findsNothing);
+      expect(find.text('clientes · Tabla'), findsNothing);
     });
 
     testWidgets('sugiere columnas de una tabla referenciada sin calificador', (
@@ -174,7 +175,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.widgetWithText(ActionChip, 'id · integer · clave primaria'),
+        find.widgetWithText(DbmsButton, 'id · integer · clave primaria'),
         findsOneWidget,
       );
     });
@@ -197,8 +198,8 @@ void main() {
       final caret = controller.text.indexOf('no') + 2;
       controller.selection = TextSelection.collapsed(offset: caret);
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(ActionChip, 'nombre · text'), findsOneWidget);
-      await tester.tap(find.widgetWithText(ActionChip, 'nombre · text'));
+      expect(find.widgetWithText(DbmsButton, 'nombre · text'), findsOneWidget);
+      await tester.tap(find.widgetWithText(DbmsButton, 'nombre · text'));
       await tester.pumpAndSettle();
       expect(controller.text, 'SELECT c.nombre FROM clientes c');
     });
@@ -211,7 +212,7 @@ void main() {
         final gateway = CompletionGateway();
         await launch(tester, gateway);
         expect(
-          find.widgetWithText(OutlinedButton, 'Exportar todo el resultado'),
+          find.widgetWithText(DbmsButton, 'Exportar todo el resultado'),
           findsNothing,
         );
       },
@@ -238,17 +239,21 @@ void main() {
         );
         // El campo de parámetros solo aparece expandido: el ExpansionTile
         // empieza colapsado.
+        await tester.tap(find.byTooltip('Opciones de consulta'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Parámetros JSON'));
         await tester.pumpAndSettle();
         await tester.enterText(
           find.widgetWithText(TextField, 'Valores de parámetros'),
           '{"x": 1}',
         );
-        await tester.tap(find.widgetWithText(FilledButton, 'Ejecutar'));
+        await tester.tap(find.byTooltip('Cerrar opciones'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(DbmsButton, 'Ejecutar'));
         await tester.pumpAndSettle();
 
         final exportButton = find.widgetWithText(
-          OutlinedButton,
+          DbmsButton,
           'Exportar todo el resultado',
         );
         expect(exportButton, findsOneWidget);
