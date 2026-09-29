@@ -60,7 +60,9 @@ final class DirectJdbcQueryRunner {
                     : connection.prepareStatement(sql)) {
                 statement.setQueryTimeout(Math.max(1, config.optInt("queryTimeoutSecs", 60)));
                 // Una fila más que la página basta para saber si hay otra.
-                statement.setMaxRows(lastRow + 1);
+                if (DirectSqlSafety.canLimitRows(config.optString("dbType"), sql)) {
+                    statement.setMaxRows(lastRow + 1);
+                }
                 if (executionId != null && !executionId.isEmpty()) runningStatements.put(executionId, statement);
                 boolean hasRows;
                 if (parameters == null) {

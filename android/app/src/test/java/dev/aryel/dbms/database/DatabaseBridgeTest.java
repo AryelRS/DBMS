@@ -78,14 +78,28 @@ public class DatabaseBridgeTest {
         assertFalse(DatabaseBridge.isReadOnlySql("SELECT 1; DELETE FROM users"));
         assertFalse(DatabaseBridge.isReadOnlySql("WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x"));
         assertFalse(DatabaseBridge.isReadOnlySql("/* hidden */ DROP TABLE users"));
+        // SELECT ... INTO crea una tabla o escribe un archivo en el servidor.
+        assertFalse(DatabaseBridge.isReadOnlySql("SELECT * INTO copia FROM users"));
+        assertFalse(DatabaseBridge.isReadOnlySql("SELECT * FROM users INTO OUTFILE '/tmp/x'"));
+    }
+
+    @Test
+    public void sqlServerLimitsRowsOnlyForReads() {
+        assertTrue(DirectSqlSafety.canLimitRows("sqlserver", "SELECT * FROM users"));
+        assertFalse(DirectSqlSafety.canLimitRows("sqlserver", "INSERT INTO t SELECT * FROM users"));
+        assertFalse(DirectSqlSafety.canLimitRows("sqlserver", "UPDATE users SET n = 1"));
+        assertFalse(DirectSqlSafety.canLimitRows("sqlserver", "SELECT * INTO copia FROM users"));
+        assertTrue(DirectSqlSafety.canLimitRows("postgres", "UPDATE users SET n = 1"));
+        assertTrue(DirectSqlSafety.canLimitRows("mysql", "DELETE FROM users"));
     }
 
     @Test
     public void advancedSqlAlwaysRequiresWritableConnectionAndExplicitConfirmation() {
-        // SELECT puede tener efectos secundarios; su clasificación no omite
-        // las confirmaciones exigidas por el modo avanzado.
+        // Una función con efectos secundarios en un SELECT no se detecta; su
+        // clasificación no omite las confirmaciones exigidas por el modo avanzado.
+        // SELECT ... INTO sí se clasifica como escritura.
         assertTrue(DatabaseBridge.isReadOnlySql("SELECT nextval('order_seq')"));
-        assertTrue(DatabaseBridge.isReadOnlySql("SELECT * INTO users_backup FROM users"));
+        assertFalse(DatabaseBridge.isReadOnlySql("SELECT * INTO users_backup FROM users"));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> DatabaseBridge.assertQueryAllowed(false, false, "Desarrollo", false, true, false, ""));

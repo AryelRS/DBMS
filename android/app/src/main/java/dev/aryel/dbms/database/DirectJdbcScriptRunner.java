@@ -217,7 +217,9 @@ final class DirectJdbcScriptRunner {
         long affected = 0;
         try (Statement statement = connection.createStatement()) {
             statement.setQueryTimeout(Math.max(1, config.optInt("queryTimeoutSecs", 60)));
-            statement.setMaxRows(pageSize + 1);
+            if (DirectSqlSafety.canLimitRows(config.optString("dbType"), sql)) {
+                statement.setMaxRows(pageSize + 1);
+            }
             if (state != null) state.statement = statement;
             try {
                 boolean hasRows = statement.execute(sql);
