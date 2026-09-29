@@ -1,5 +1,6 @@
 /* Adaptado para DBMS Flutter el 24-09-2026 a partir de Mobile DB Manager.
- * Cambios: puente Flutter, mensajes en español y ajustes de seguridad/compatibilidad.
+ * Cambios: puente Flutter, mensajes en español, ajustes de seguridad/compatibilidad y validación
+ * de conexiones ociosas antes de prestarlas.
  * Procedencia y licencia Apache-2.0: véanse NOTICE y LICENSE en la raíz.
  */
 package dev.aryel.dbms.database;
@@ -21,6 +22,9 @@ import java.util.Map;
 final class DirectJdbcConnectionPool {
     private static final int MAX_IDLE_PER_TARGET = 2;
     private static final long IDLE_TIMEOUT_NANOS = 60_000_000_000L;
+    /** Una conexión ociosa más de este tiempo se valida antes de prestarla. */
+    private static final long VALIDATE_AFTER_NANOS = 1_000_000_000L;
+    private static final int VALIDATION_TIMEOUT_SECONDS = 2;
 
     interface ConnectionOpener {
         Connection open(JSONObject config, String database) throws Exception;
@@ -131,20 +135,43 @@ final class DirectJdbcConnectionPool {
         idle.clear();
     }
 
-    private synchronized Connection take(String key) {
-        long now = System.nanoTime();
-        pruneExpired(now);
+    private Connection take(String key) {
+        IdleConnection candidate;
+        while ((candidate = takeIdle(key)) != null) {
+            // El servidor puede haber cerrado la sesión mientras esperaba (terminada
+            // desde diagnósticos, reinicio o wait_timeout): se comprueba fuera del
+            // bloqueo para no detener otros préstamos durante la ida y vuelta.
+            if (System.nanoTime() - candidate.returnedAt <= VALIDATE_AFTER_NANOS
+                    || isValid(candidate.connection)) {
+                return candidate.connection;
+            }
+            closeQuietly(candidate.connection);
+        }
+        return null;
+    }
+
+    private synchronized IdleConnection takeIdle(String key) {
+        pruneExpired(System.nanoTime());
         ArrayDeque<IdleConnection> connections = idle.get(key);
         while (connections != null && !connections.isEmpty()) {
-            Connection connection = connections.removeFirst().connection;
+            IdleConnection item = connections.removeFirst();
             try {
-                if (!connection.isClosed()) return connection;
+                if (!item.connection.isClosed()) return item;
             } catch (SQLException ignored) {
-                closeQuietly(connection);
+                // Se descarta abajo.
             }
+            closeQuietly(item.connection);
         }
-        if (connections != null && connections.isEmpty()) idle.remove(key);
+        if (connections != null) idle.remove(key);
         return null;
+    }
+
+    private static boolean isValid(Connection connection) {
+        try {
+            return connection.isValid(VALIDATION_TIMEOUT_SECONDS);
+        } catch (Exception error) {
+            return false;
+        }
     }
 
     private synchronized void release(String key, Connection connection) {
