@@ -1,6 +1,13 @@
 # Estado y continuidad
 
-Última actualización: **29 de septiembre de 2026** (script de compilación).
+Última actualización: **29 de septiembre de 2026**.
+
+## README para GitHub (29 de septiembre)
+
+- Reorganizada la portada con resumen visual, insignias informativas, navegación, secciones de funciones y seguridad, compilación, documentación y límites conocidos.
+- Los comandos, versiones y pendientes se contrastaron con `scripts/build.sh`, `docs/PARIDAD.md` y la documentación técnica. No se añadieron capturas ni afirmaciones de CI inexistentes.
+- Alcance documental: no se ejecutaron pruebas ni compilaciones; no hay cambios funcionales.
+- Siguiente acción reproducible: revisar el renderizado de `README.md` en GitHub y corregir cualquier diferencia de Markdown detectada.
 
 ## Script de compilación (29 de septiembre)
 
