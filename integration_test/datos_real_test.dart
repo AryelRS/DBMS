@@ -1699,7 +1699,7 @@ void main() {
           'database': 'dbms_datos',
           'schema': '',
           'sql':
-              'SELECT COUNT(*) FROM ${connection['dbType'] == 'postgres' ? 'ventas.' : ''}clientes',
+              'SELECT COUNT(*) FROM ${connection['dbType'] == 'mysql' ? '' : 'ventas.'}clientes',
           'readOnly': true,
           'offset': 0,
           'pageSize': 10,
@@ -2380,6 +2380,25 @@ void main() {
             ], readOnly: true),
           );
           _log('RECHAZO SELECT INTO | $motor | $selectInto');
+          // El servidor también impone la lectura (salvo SQL Server, cuyo
+          // controlador no lo permite): alcanza a lo que el clasificador no ve.
+          if (_engines[motor] != 'sqlserver') {
+            final session = await _query(
+              gateway,
+              id,
+              motor == 'pg'
+                  ? 'SHOW transaction_read_only'
+                  : 'SELECT @@transaction_read_only',
+            );
+            expect('${(session['rows'] as List)[0][0]}', anyOf('on', '1'));
+          }
+          if (motor == 'pg') {
+            final sideEffect = await rejected(
+              _query(gateway, id, "SELECT nextval('ventas.pedidos_id_seq')"),
+            );
+            _log('RECHAZO del servidor | $motor | $sideEffect');
+            expect(sideEffect, contains('read-only'));
+          }
           final connectionReadOnly = await rejected(
             _script(gateway, readOnlyId, ['DELETE FROM $table']),
           );
