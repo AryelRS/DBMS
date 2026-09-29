@@ -2,6 +2,18 @@
 
 Versiones de DBMS según [versionado semántico](https://semver.org/lang/es/). Se genera con `scripts/version.py crear` a partir de los commits; el número entre paréntesis es el `versionCode` de Android.
 
+## [0.3.0] - 2026-09-28 (4)
+
+### Novedades
+
+- añadir tema oscuro y componentes compartidos con shadcn (`ca21ccb`)
+- adaptar tablas y edición de filas a interacción táctil (`de33b65`)
+- integrar espacio de trabajo adaptable con explorador y paleta (`e4ac3b6`)
+
+### Documentación
+
+- registrar diseño adaptativo y validación de interfaz Android (`85e3600`)
+
 ## [0.2.1] - 2026-09-28 (3)
 
 ### Correcciones
