@@ -11,8 +11,11 @@ import 'dart:typed_data';
 
 import 'package:dbms/app.dart';
 import 'package:dbms/core/database_gateway.dart';
+import 'package:dbms/core/ui.dart';
+import 'package:dbms/features/browse/database_explorer.dart';
 import 'package:dbms/features/browse/relational/table_ddl.dart';
 import 'package:dbms/features/browse/relational/table_sql.dart';
+import 'package:dbms/features/query/completion_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -218,6 +221,41 @@ String _zipEntry(List<int> zip, String name) {
     offset = start + compressed + (flags & 0x08 != 0 ? 16 : 0);
   }
   throw StateError('Sin entrada $name en el ZIP');
+}
+
+/// Abre la conexión desde «Bases» (pasa a «Explorar») y carga sus bases.
+Future<void> _explore(WidgetTester tester, String connection) async {
+  await _tap(tester, find.text(connection));
+  await _settle(tester);
+  await _tap(tester, find.widgetWithText(DbmsButton, 'Cargar datos'));
+}
+
+/// Fila del explorador (base, esquema o tabla) por su título.
+Finder _node(String title) => find.widgetWithText(ExplorerRow, title);
+
+/// Selecciona la conexión desde «Bases» y abre la consola SQL.
+Future<void> _openConsole(WidgetTester tester, String connection) async {
+  await _tap(tester, find.text(connection));
+  await _settle(tester);
+  await _tap(tester, find.byKey(const ValueKey('navigation-2')));
+  await _settle(tester);
+}
+
+/// Fija el esquema de la consola: en pantallas amplias está junto al editor;
+/// en el teléfono, dentro de «Opciones de consulta».
+Future<void> _consoleSchema(WidgetTester tester, String schema) async {
+  final inline = find.widgetWithText(TextField, 'Esquema (opcional)');
+  final inSheet = inline.evaluate().isEmpty;
+  if (inSheet) {
+    await _tap(tester, find.byTooltip('Opciones de consulta'));
+    await _settle(tester);
+  }
+  await tester.enterText(inline, schema);
+  await _settle(tester);
+  if (inSheet) {
+    await _tap(tester, find.byTooltip('Cerrar opciones'));
+    await _settle(tester);
+  }
 }
 
 /// Fija la orientación y espera a que el sistema gire la actividad.
@@ -531,12 +569,14 @@ void main() {
         final gateway = NativeDatabaseGateway();
         final name = 'Autocompletar $motor';
         final id = await _save(gateway, _connection(motor, name: name));
-        Finder chip(String label) => find.byWidgetPredicate(
-          (widget) =>
-              widget is ActionChip &&
-              widget.label is Text &&
-              ((widget.label as Text).data == label ||
-                  ((widget.label as Text).data ?? '').startsWith('$label · ')),
+        Finder chip(String label) => find.descendant(
+          of: find.byType(CompletionBar),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Text &&
+                (widget.data == label ||
+                    (widget.data ?? '').startsWith('$label · ')),
+          ),
         );
         try {
           await tester.pumpWidget(DbmsApp(gateway: gateway));
@@ -547,24 +587,8 @@ void main() {
           }
           await _settle(tester);
           _log('AUTOCOMPLETAR | $motor | vista ${tester.view.physicalSize}');
-          final card = find.ancestor(
-            of: find.text(name),
-            matching: find.byType(Card),
-          );
-          await _tap(
-            tester,
-            find.descendant(of: card, matching: find.text('Explorar')),
-          );
-          await _settle(tester);
-          await _tap(tester, find.text('Consultas'));
-          await _settle(tester);
-          if (motor == 'pg') {
-            await tester.enterText(
-              find.widgetWithText(TextField, 'Esquema (opcional)'),
-              'ventas',
-            );
-            await _settle(tester);
-          }
+          await _openConsole(tester, name);
+          if (motor == 'pg') await _consoleSchema(tester, 'ventas');
           final editor = find.widgetWithText(TextField, 'Consulta SQL');
           await tester.enterText(editor, 'SELECT * FROM cli');
           await tester.pump(const Duration(milliseconds: 500));
@@ -877,6 +901,234 @@ void main() {
     );
   }
 
+  for (final motor in _engines.keys) {
+    testWidgets(
+      '$motor: modificar columnas y claves foráneas compuestas',
+      (tester) async {
+        if (_config[motor] == null) {
+          return markTestSkipped('Sin bases de prueba');
+        }
+        final gateway = NativeDatabaseGateway();
+        final id = await _save(gateway, _connection(motor));
+        final type = _engines[motor]!;
+        final schema = motor == 'pg' ? 'ventas' : '';
+        final padre = _table(motor, 'mod_padre');
+        final hija = _table(motor, 'mod_hija');
+        Future<List<Json>> meta(String kind, String table) async => jsonList(
+          await gateway.call('metadata', {
+            'connectionId': id,
+            'kind': kind,
+            'database': 'dbms_datos',
+            'schema': schema,
+            'table': table,
+            'filter': '',
+            'limit': 200,
+            'offset': 0,
+          }),
+        );
+        Future<Json> column(String name) async => (await meta(
+          'columns',
+          'mod_padre',
+        )).firstWhere((candidate) => candidate['name'] == name);
+        Future<void> run(String label, List<String> statements) async {
+          final result = await _script(
+            gateway,
+            id,
+            statements,
+            transaction: motor == 'pg',
+          );
+          _log('MODIFICAR $label | $motor | ${statements.join(' ; ')}');
+          expect(result['failedIndex'], -1, reason: jsonEncode(result));
+        }
+
+        Future<void> modify(
+          String label,
+          String name,
+          void Function(ColumnDraft draft) change,
+        ) async {
+          final original = ExistingColumn.fromMetadata(await column(name));
+          final draft = columnChangeDraft(original);
+          change(draft);
+          await run(
+            label,
+            buildModifyColumnStatements(
+              type: type,
+              schema: schema,
+              table: 'mod_padre',
+              original: original,
+              draft: draft,
+            ),
+          );
+        }
+
+        try {
+          await _script(gateway, id, [
+            'DROP TABLE IF EXISTS $hija',
+            'DROP TABLE IF EXISTS $padre',
+          ]);
+          await run('crear', [
+            if (motor == 'pg')
+              "CREATE TABLE $padre (id int PRIMARY KEY, nota text DEFAULT 'x', "
+                  'n int, a int NOT NULL, b int NOT NULL, UNIQUE (a, b))'
+            else
+              'CREATE TABLE $padre (id int PRIMARY KEY, '
+                  "nota varchar(20) COLLATE utf8mb4_bin NOT NULL DEFAULT 'it''s', "
+                  'd datetime(3) DEFAULT CURRENT_TIMESTAMP(3) '
+                  "ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'momento', "
+                  "tx text DEFAULT ('hola'), a int NOT NULL, b int NOT NULL, "
+                  'UNIQUE KEY padre_ab (a, b))',
+            'INSERT INTO $padre (id, a, b) VALUES (1, 1, 1), (5, 1, 2)',
+          ]);
+          final before = {
+            for (final item in await meta('columns', 'mod_padre'))
+              '${item['name']}': item,
+          };
+          _log('DETALLE COLUMNAS | $motor | ${jsonEncode(before)}');
+          expect(
+            before.values.every((item) => canModifyColumn(item, type)),
+            isTrue,
+          );
+          if (motor == 'pg') {
+            expect(before['id']!['column_type'], 'integer');
+            expect(before['id']!['identity'], '');
+          } else {
+            expect(before['nota']!['column_type'], 'varchar(20)');
+            expect(before['nota']!['collation'], 'utf8mb4_bin');
+            expect(before['nota']!['default_sql'], "'it''s'");
+            expect(
+              '${before['d']!['on_update']}'.toUpperCase(),
+              'CURRENT_TIMESTAMP(3)',
+            );
+            expect(before['tx']!['default_sql'], isNotNull);
+          }
+
+          // Clave sin autoincremento → autoincremental; sigue tras el máximo.
+          await modify('autoincremento', 'id', (d) => d.autoIncrement = true);
+          expect(columnAutoGenerates(await column('id')), isTrue);
+          await run('insertar sin id', [
+            'INSERT INTO $padre (a, b) VALUES (2, 1)',
+          ]);
+          final generated = await _query(
+            gateway,
+            id,
+            'SELECT id FROM $padre WHERE a = 2',
+          );
+          _log('ID GENERADO | $motor | ${generated['rows']}');
+          expect('${(generated['rows'] as List)[0][0]}', '6');
+
+          if (motor == 'pg') {
+            await modify('tipo, NULL y predeterminado', 'nota', (d) {
+              d
+                ..dataType = 'VARCHAR'
+                ..length = '40'
+                ..nullable = false
+                ..defaultMode = 'literal'
+                ..defaultValue = "it's";
+            });
+            await modify('tipo con USING', 'n', (d) => d.dataType = 'BOOLEAN');
+            final nota = await column('nota');
+            expect(nota['column_type'], 'character varying(40)');
+            expect(nota['is_nullable'], isFalse);
+            expect('${nota['column_default']}', contains("it''s"));
+            expect((await column('n'))['column_type'], 'boolean');
+          } else {
+            final nota = before['nota']!;
+            final d = before['d']!;
+            final tx = before['tx']!;
+            await modify('NULL conservando colación', 'nota', (draft) {
+              draft.nullable = true;
+            });
+            await modify('NOT NULL conservando ON UPDATE', 'd', (draft) {
+              draft.nullable = false;
+            });
+            await modify('comentario conservando expresión', 'tx', (draft) {
+              draft.comment = 'con comentario';
+            });
+            final after = {
+              for (final item in await meta('columns', 'mod_padre'))
+                '${item['name']}': item,
+            };
+            _log('DETALLE TRAS MODIFY | $motor | ${jsonEncode(after)}');
+            expect(after['nota']!['is_nullable'], isTrue);
+            expect(after['nota']!['collation'], nota['collation']);
+            expect(after['nota']!['default_sql'], nota['default_sql']);
+            expect(after['d']!['is_nullable'], isFalse);
+            expect(after['d']!['on_update'], d['on_update']);
+            expect(after['d']!['default_sql'], d['default_sql']);
+            expect(after['d']!['comment'], 'momento');
+            expect(after['tx']!['default_sql'], tx['default_sql']);
+            expect(after['tx']!['comment'], 'con comentario');
+          }
+
+          await modify('quitar autoincremento', 'id', (d) {
+            d.autoIncrement = false;
+          });
+          expect(columnAutoGenerates(await column('id')), isFalse);
+
+          // Clave foránea compuesta: (pa, pb) → (a, b).
+          await run('crear hija', [
+            'CREATE TABLE $hija (id int PRIMARY KEY, pa int, pb int)',
+          ]);
+          final fk = ForeignKeyDraft()
+            ..name = 'fk_mod_par'
+            ..column = 'pa'
+            ..referenceSchema = schema
+            ..referenceTable = 'mod_padre'
+            ..referenceColumn = 'a'
+            ..onDelete = 'CASCADE';
+          fk
+            ..addPair()
+            ..columns[1] = 'pb'
+            ..referenceColumns[1] = 'b';
+          await run('clave foránea compuesta', [
+            buildAddForeignKeyStatement(
+              type: type,
+              schema: schema,
+              table: 'mod_hija',
+              foreignKey: fk,
+            ),
+          ]);
+          final keys = groupForeignKeys(await meta('foreign-keys', 'mod_hija'));
+          _log('FK COMPUESTA | $motor | ${keys.single.summary}');
+          expect(keys.single.columns, ['pa', 'pb']);
+          expect(keys.single.refColumns, ['a', 'b']);
+          expect(keys.single.onDelete, 'CASCADE');
+          await run('fila hija válida', ['INSERT INTO $hija VALUES (1, 1, 2)']);
+          final orphan = await _script(gateway, id, [
+            'INSERT INTO $hija VALUES (2, 9, 9)',
+          ]);
+          expect(orphan['failedIndex'], 0);
+          final rejection = '${jsonList(orphan['results'])[0]['error']}';
+          _log('RECHAZO FK COMPUESTA | $motor | $rejection');
+          expect(rejection, contains('clave foránea'));
+          await run('borrado en cascada', [
+            'DELETE FROM $padre WHERE a = 1 AND b = 2',
+          ]);
+          expect(
+            _count(await _query(gateway, id, 'SELECT COUNT(*) FROM $hija')),
+            0,
+          );
+          await run('eliminar clave compuesta', [
+            buildDropForeignKeyStatement(
+              type: type,
+              schema: schema,
+              table: 'mod_hija',
+              foreignKey: 'fk_mod_par',
+            ),
+          ]);
+          expect(await meta('foreign-keys', 'mod_hija'), isEmpty);
+        } finally {
+          await _script(gateway, id, [
+            'DROP TABLE IF EXISTS $hija',
+            'DROP TABLE IF EXISTS $padre',
+          ]);
+          await gateway.call('deleteConnection', {'id': id});
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 4)),
+    );
+  }
+
   for (final motor in ['pg', 'mysql']) {
     testWidgets(
       'UI $motor: nueva tabla desde el diseñador visual',
@@ -899,21 +1151,12 @@ void main() {
           await _script(gateway, id, [drop]);
           await tester.pumpWidget(DbmsApp(gateway: gateway));
           await _settle(tester);
-          final card = find.ancestor(
-            of: find.text(name),
-            matching: find.byType(Card),
-          );
-          await _tap(
-            tester,
-            find.descendant(of: card, matching: find.text('Explorar')),
-          );
-          await _settle(tester);
-          await _tap(tester, find.widgetWithText(FilledButton, 'Cargar datos'));
-          await _tap(tester, find.widgetWithText(ListTile, 'dbms_datos'));
+          await _explore(tester, name);
+          await _tap(tester, _node('dbms_datos'));
           if (motor == 'pg') {
-            await _tap(tester, find.widgetWithText(ListTile, 'ventas'));
+            await _tap(tester, _node('ventas'));
           }
-          await _tap(tester, find.widgetWithText(FilledButton, 'Nueva tabla'));
+          await _tap(tester, find.widgetWithText(DbmsButton, 'Nueva tabla'));
           await _settle(tester);
           await tester.enterText(
             find.widgetWithText(TextFormField, 'Nombre de la tabla'),
@@ -954,7 +1197,7 @@ void main() {
           await _settle(tester);
           await _tap(tester, find.widgetWithText(FilledButton, 'Confirmar'));
           // Al crearla vuelve al explorador, que recarga la lista de tablas.
-          await _reveal(tester, find.widgetWithText(ListTile, table));
+          await _reveal(tester, _node(table));
           final columns = jsonList(
             await gateway.call('metadata', {
               'connectionId': id,
@@ -1068,21 +1311,12 @@ void main() {
         await _script(gateway, id, ['DELETE FROM public.notas WHERE id = 2']);
         await tester.pumpWidget(DbmsApp(gateway: gateway));
         await _settle(tester);
-        final card = find.ancestor(
-          of: find.text('Inserción pg'),
-          matching: find.byType(Card),
-        );
-        await _tap(
-          tester,
-          find.descendant(of: card, matching: find.text('Explorar')),
-        );
-        await _settle(tester);
-        await _tap(tester, find.widgetWithText(FilledButton, 'Cargar datos'));
-        await _tap(tester, find.widgetWithText(ListTile, 'dbms_datos'));
-        await _tap(tester, find.widgetWithText(ListTile, 'public'));
-        await _tap(tester, find.widgetWithText(ListTile, 'notas'));
+        await _explore(tester, 'Inserción pg');
+        await _tap(tester, _node('dbms_datos'));
+        await _tap(tester, _node('public'));
+        await _tap(tester, _node('notas'));
         await _waitFor(tester, find.text('esquema public'));
-        await _tap(tester, find.widgetWithText(FilledButton, 'Insertar fila'));
+        await _tap(tester, find.widgetWithText(DbmsButton, 'Insertar fila'));
         await _settle(tester);
         // id int sin predeterminado: obligatoria y sin «Omitir».
         expect(
@@ -1137,6 +1371,103 @@ void main() {
     timeout: const Timeout(Duration(minutes: 3)),
   );
 
+  testWidgets(
+    'UI pg: hacer autoincremental la clave de notas desde «Estructura»',
+    (tester) async {
+      if (_config['pg'] == null) {
+        return markTestSkipped('Sin bases de prueba');
+      }
+      final gateway = NativeDatabaseGateway();
+      final id = await _save(gateway, _connection('pg', name: 'Estructura pg'));
+      Future<Json> idColumn() async => jsonList(
+        await gateway.call('metadata', {
+          'connectionId': id,
+          'kind': 'columns',
+          'database': 'dbms_datos',
+          'schema': 'public',
+          'table': 'notas',
+          'filter': '',
+          'limit': 50,
+          'offset': 0,
+        }),
+      ).firstWhere((column) => column['name'] == 'id');
+      try {
+        expect(columnAutoGenerates(await idColumn()), isFalse);
+        await tester.pumpWidget(DbmsApp(gateway: gateway));
+        await _settle(tester);
+        await _explore(tester, 'Estructura pg');
+        await _tap(tester, _node('dbms_datos'));
+        await _tap(tester, _node('public'));
+        await _tap(tester, _node('notas'));
+        await _waitFor(tester, find.text('esquema public'));
+        await _tap(tester, find.text('Estructura'));
+        await _settle(tester);
+        await _waitFor(tester, find.byTooltip('Acciones de la columna'));
+        await _tap(tester, find.byTooltip('Acciones de la columna'));
+        await _settle(tester);
+        await _tap(tester, find.text('Modificar columna'));
+        await _waitFor(tester, find.text('Modificar «id»'));
+        await _tap(tester, find.text('Autoincremento'));
+        await _settle(tester);
+        await _waitFor(
+          tester,
+          find.textContaining('ADD GENERATED BY DEFAULT AS IDENTITY'),
+        );
+        await _tap(tester, find.widgetWithText(DbmsButton, 'Aplicar'));
+        await _settle(tester);
+        await _tap(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+        await _waitFor(tester, find.text('Estructura actualizada.'));
+        expect(columnAutoGenerates(await idColumn()), isTrue);
+        _log('UI estructura | notas.id ahora es identidad');
+
+        // «Datos»: la clave se omite y la base genera el siguiente número.
+        await _tap(tester, find.text('Datos'));
+        await _settle(tester);
+        await _tap(tester, find.widgetWithText(DbmsButton, 'Insertar fila'));
+        await _settle(tester);
+        await _waitFor(tester, find.text('La base genera el valor.'));
+        await _tap(
+          tester,
+          find.widgetWithText(
+            DropdownButtonFormField<String>,
+            'Acción para texto',
+          ),
+        );
+        await _settle(tester);
+        await _tap(tester, find.text('Asignar valor').last);
+        await _settle(tester);
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Valor de texto'),
+          'autonumerada',
+        );
+        await _tap(tester, find.text('Añadir a pendientes'));
+        await _settle(tester);
+        await _tap(tester, find.text('Revisar y confirmar'));
+        await _tap(tester, find.text('Continuar'));
+        await _tap(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+        await _waitFor(tester, find.textContaining('Transacción confirmada'));
+        final row = await _query(
+          gateway,
+          id,
+          'SELECT id FROM public.notas WHERE texto = ?',
+          parameters: ['autonumerada'],
+        );
+        _log('UI estructura | fila sin id insertada: ${row['rows']}');
+        expect(row['rows'], [
+          [2],
+        ]);
+      } finally {
+        // Devuelve notas a su estado inicial: clave sin autoincremento.
+        await _script(gateway, id, [
+          "DELETE FROM public.notas WHERE texto = 'autonumerada'",
+          'ALTER TABLE public.notas ALTER COLUMN id DROP IDENTITY IF EXISTS',
+        ]);
+        await gateway.call('deleteConnection', {'id': id});
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
   testWidgets('UI: Ajustes muestra la versión instalada', (tester) async {
     await tester.pumpWidget(DbmsApp(gateway: NativeDatabaseGateway()));
     await _settle(tester);
@@ -1179,29 +1510,32 @@ void main() {
         ]);
         await tester.pumpWidget(DbmsApp(gateway: gateway));
         await _settle(tester);
-        final card = find.ancestor(
-          of: find.text('Datos UI pg'),
-          matching: find.byType(Card),
-        );
-        await _tap(
-          tester,
-          find.descendant(of: card, matching: find.text('Explorar')),
-        );
-        await _settle(tester);
-        await _tap(tester, find.widgetWithText(FilledButton, 'Cargar datos'));
-        await _tap(tester, find.widgetWithText(ListTile, 'dbms_datos'));
-        await _tap(tester, find.widgetWithText(ListTile, 'ventas'));
-        await _tap(tester, find.widgetWithText(ListTile, 'clientes'));
+        await _explore(tester, 'Datos UI pg');
+        await _tap(tester, _node('dbms_datos'));
+        await _tap(tester, _node('ventas'));
+        await _tap(tester, _node('clientes'));
         await _waitFor(tester, find.text('nota 1'));
         _log('UI | tabla clientes abierta');
 
+        // En el teléfono una celda abre el detalle de su fila.
         await _tap(tester, find.text('nota 1'));
-        await _tap(tester, find.text('Editar valor'));
+        await _tap(tester, find.text('Editar fila'));
+        await _settle(tester);
+        await _tap(
+          tester,
+          find.widgetWithText(
+            DropdownButtonFormField<String>,
+            'Acción para nota',
+          ),
+        );
+        await _settle(tester);
+        await _tap(tester, find.text('Asignar valor').last);
+        await _settle(tester);
         await tester.enterText(
           find.widgetWithText(TextField, 'Valor de nota'),
           'editada en el teléfono',
         );
-        await _tap(tester, find.text('Guardar'));
+        await _tap(tester, find.text('Añadir a pendientes'));
         await _settle(tester);
         await _tap(tester, find.text('Revisar y confirmar'));
         await _waitFor(
@@ -1229,11 +1563,13 @@ void main() {
           'SELECT nota FROM ventas.clientes WHERE id = 2;',
         );
         await _settle(tester);
+        await _tap(tester, find.byTooltip('Opciones de consulta'));
+        await _settle(tester);
         await _tap(tester, find.text('Permitir escritura'));
-        await _tap(
-          tester,
-          find.widgetWithText(OutlinedButton, 'Ejecutar script'),
-        );
+        await _settle(tester);
+        await _tap(tester, find.byTooltip('Cerrar opciones'));
+        await _settle(tester);
+        await _tap(tester, find.widgetWithText(DbmsButton, 'Ejecutar script'));
         await _tap(tester, find.widgetWithText(FilledButton, 'Confirmar'));
         await _waitFor(tester, find.textContaining('2 sentencias ejecutadas'));
         await _reveal(tester, find.text('desde script; con punto y coma'));
