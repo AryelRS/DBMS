@@ -20,6 +20,12 @@ final class DirectErrors {
         Throwable cause = error;
         while (cause != null) {
             String message = cause.getMessage() == null ? "" : cause.getMessage();
+            if (message.startsWith("HostKey has been changed")) {
+                // JSch con la huella fijada del salto: la clave presentada es otra.
+                return "La clave del servidor SSH no coincide con la huella guardada en el salto. "
+                        + "Puede ser un servidor suplantado o una reinstalación: compruébalo con quien "
+                        + "lo administra antes de cambiar la huella.";
+            }
             if (cause instanceof javax.net.ssl.SSLHandshakeException
                     || message.contains("trust anchors")
                     || message.contains("PKIX path")) {

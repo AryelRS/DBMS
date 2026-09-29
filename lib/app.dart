@@ -109,6 +109,9 @@ class _DbmsAppState extends State<DbmsApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'DBMS',
+    // Punto único para el diálogo de huella SSH sin repetirlo por pantalla
+    // (S6): NativeDatabaseGateway lo usa para mostrarlo desde fuera del árbol.
+    navigatorKey: NativeDatabaseGateway.navigatorKey,
     debugShowCheckedModeBanner: false,
     theme: DbmsTheme.material(Brightness.light),
     darkTheme: DbmsTheme.material(Brightness.dark),

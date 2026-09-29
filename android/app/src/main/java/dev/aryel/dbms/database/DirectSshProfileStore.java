@@ -121,6 +121,33 @@ final class DirectSshProfileStore {
         return withProfile(new JSONObject(), merged);
     }
 
+    /**
+     * Fija la huella observada tras confirmarla en Flutter (S6, confianza en el primer
+     * uso). No sobrescribe una huella ya fijada que no coincida: ese caso sigue
+     * fallando como antes, sin ofrecer reemplazarla desde aquí.
+     */
+    JSONObject pinHostKey(String id, String fingerprint) throws Exception {
+        JSONObject profile = get(id);
+        if (profile == null) throw new IllegalArgumentException("El salto SSH ya no existe; vuelve a probarlo");
+        validatePin(profile.optString("hostKeyFingerprint"), fingerprint);
+        JSONObject updated = new JSONObject(profile.toString());
+        updated.put("hostKeyFingerprint", fingerprint);
+        return save(updated);
+    }
+
+    /** Lógica pura de {@link #pinHostKey}, comprobable sin la bóveda ni un Context. */
+    static void validatePin(String existingFingerprint, String newFingerprint) {
+        String existing = existingFingerprint == null ? "" : existingFingerprint.trim();
+        String candidate = newFingerprint == null ? "" : newFingerprint.trim();
+        if (candidate.isEmpty()) {
+            throw new IllegalArgumentException("La huella SHA256 a fijar no puede estar vacía");
+        }
+        if (!existing.isEmpty() && !existing.equals(candidate)) {
+            throw new IllegalArgumentException(
+                    "El salto ya tiene una huella fijada distinta; edítala manualmente si estás seguro del cambio");
+        }
+    }
+
     boolean remove(String id) {
         Set<String> ids = new LinkedHashSet<>(preferences().getStringSet(IDS, Collections.emptySet()));
         boolean existed = ids.remove(id);
@@ -147,6 +174,10 @@ final class DirectSshProfileStore {
         effective.put("sshHostKeyFingerprint", profile.optString("hostKeyFingerprint"));
         effective.put("sshAuthMethod", profile.optString("authMethod", "password"));
         effective.put("sshPassword", profile.optString("password"));
+        // Identifican el salto en un error de huella sin fijar (S6), para que Flutter
+        // pueda guardarla con pinHostKey sin repetir la búsqueda del perfil.
+        effective.put("sshProfileId", profile.optString("id"));
+        effective.put("sshProfileName", profile.optString("name"));
         if ("private-key".equals(profile.optString("authMethod"))) {
             JSONObject key = keys.get(profile.optString("keyId"));
             if (key == null) throw new IllegalArgumentException("La clave SSH del salto no existe; selecciónala de nuevo en Ajustes");

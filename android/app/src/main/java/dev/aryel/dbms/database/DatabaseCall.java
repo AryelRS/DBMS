@@ -29,7 +29,7 @@ final class DatabaseCall {
     boolean usesStorageQueue() {
         return method.startsWith("list") || method.startsWith("get") || method.startsWith("save")
                 || method.startsWith("delete") || method.equals("loadWorkspace") || method.equals("importSshKeyFile")
-                || method.equals("generateSshKey");
+                || method.equals("generateSshKey") || method.equals("pinSshHostKey");
     }
     String getString(String name) { return getString(name, null); }
     String getString(String name, String fallback) {
@@ -56,6 +56,21 @@ final class DatabaseCall {
         // No devolver trazas ni objetos Throwable: pueden incluir credenciales del controlador.
         if (completed.compareAndSet(false, true)) main.post(() -> result.error("database_error", message, null));
     }
+
+    /**
+     * Código propio {@code ssh_unknown_host_key} con huella y salto en {@code details}:
+     * a diferencia de {@link #reject}, aquí sí es seguro exponer datos estructurados
+     * porque la huella SHA256 y el nombre del salto no son secretos (S6).
+     */
+    void rejectSshUnknownHostKey(DirectSshUnknownHostKeyException error) {
+        if (!completed.compareAndSet(false, true)) return;
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("fingerprint", error.fingerprint);
+        details.put("profileId", error.profileId);
+        details.put("profileName", error.profileName);
+        main.post(() -> result.error("ssh_unknown_host_key", error.getMessage(), details));
+    }
+
     private static Object toFlutter(Object value) {
         if (value == null || value == JSONObject.NULL) return null;
         if (value instanceof JSONObject) {

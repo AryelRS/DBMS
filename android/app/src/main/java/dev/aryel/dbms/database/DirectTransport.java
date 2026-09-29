@@ -4,8 +4,6 @@
  */
 package dev.aryel.dbms.database;
 
-import android.util.Base64;
-
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.HostKey;
 import com.jcraft.jsch.HostKeyRepository;
@@ -28,6 +26,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Connection;
+import java.util.Base64;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -59,7 +58,6 @@ final class DirectTransport {
 
     static Route open(JSONObject config, String targetHost, int targetPort) throws Exception {
         if (config.optBoolean("sshEnabled", false)) {
-            assertSshIdentity(config);
             return openSsh(config, targetHost, targetPort);
         }
         if (config.optBoolean("proxyEnabled", false)) {
@@ -75,13 +73,6 @@ final class DirectTransport {
             return new Route("127.0.0.1", tunnel.localPort(), tunnel);
         }
         return new Route(targetHost, targetPort, () -> {});
-    }
-
-    static void assertSshIdentity(JSONObject config) {
-        if (config.optBoolean("sshEnabled", false) && config.optBoolean("isProduction", false)
-                && config.optString("sshHostKeyFingerprint").trim().isEmpty()) {
-            throw new IllegalArgumentException("Las conexiones SSH de producción requieren la huella SHA256 del servidor.");
-        }
     }
 
     private static Route openSsh(JSONObject config, String targetHost, int targetPort) throws Exception {
@@ -122,15 +113,20 @@ final class DirectTransport {
         } else {
             session.setConfig("PreferredAuthentications", "publickey");
         }
+        // Android no tiene ~/.ssh/known_hosts: la única identidad de confianza es la
+        // huella SHA256 fijada en el salto. Sin ella, DiscoveringHostKeyRepository deja
+        // que JSch reciba la clave del servidor (para poder mostrarla) pero la rechaza
+        // antes de que continúe con la autenticación: confianza en el primer uso (TOFU),
+        // nunca "aceptar cualquier clave".
         String hostKeyFingerprint = config.optString("sshHostKeyFingerprint").trim();
+        DiscoveringHostKeyRepository discovery = null;
         if (hostKeyFingerprint.isEmpty()) {
-            // Android no tiene ~/.ssh/known_hosts. Una huella SHA256 configurada
-            // permite verificar estrictamente la identidad del servidor SSH.
-            session.setConfig("StrictHostKeyChecking", "no");
+            discovery = new DiscoveringHostKeyRepository();
+            session.setHostKeyRepository(discovery);
         } else {
             session.setHostKeyRepository(new PinnedHostKeyRepository(hostKeyFingerprint));
-            session.setConfig("StrictHostKeyChecking", "yes");
         }
+        session.setConfig("StrictHostKeyChecking", "yes");
         session.setServerAliveInterval(Math.max(5_000, config.optInt("keepaliveIntervalSecs", 30) * 1_000));
 
         if (config.optBoolean("proxyEnabled", false)) {
@@ -147,6 +143,12 @@ final class DirectTransport {
             return session;
         } catch (Exception error) {
             session.disconnect();
+            if (discovery != null && discovery.observed() != null) {
+                throw new DirectSshUnknownHostKeyException(
+                        discovery.observed(),
+                        config.optString("sshProfileId"),
+                        config.optString("sshProfileName"));
+            }
             throw error;
         }
     }
@@ -178,9 +180,9 @@ final class DirectTransport {
     static String sha256Fingerprint(HostKey hostKey) {
         if (hostKey == null) return "";
         try {
-            byte[] blob = Base64.decode(hostKey.getKey(), Base64.DEFAULT);
-            return "SHA256:" + Base64.encodeToString(
-                    MessageDigest.getInstance("SHA-256").digest(blob), Base64.NO_WRAP).replace("=", "");
+            byte[] blob = Base64.getDecoder().decode(hostKey.getKey());
+            return "SHA256:" + Base64.getEncoder().withoutPadding()
+                    .encodeToString(MessageDigest.getInstance("SHA-256").digest(blob));
         } catch (Exception error) {
             return "";
         }
@@ -207,9 +209,8 @@ final class DirectTransport {
         @Override
         public int check(String host, byte[] key) {
             try {
-                String actual = Base64.encodeToString(
-                        MessageDigest.getInstance("SHA-256").digest(key),
-                        Base64.NO_WRAP).replace("=", "");
+                String actual = Base64.getEncoder().withoutPadding()
+                        .encodeToString(MessageDigest.getInstance("SHA-256").digest(key));
                 return MessageDigest.isEqual(expected, actual.getBytes(StandardCharsets.US_ASCII))
                         ? OK : CHANGED;
             } catch (Exception error) {
@@ -221,6 +222,38 @@ final class DirectTransport {
         @Override public void remove(String host, String type) {}
         @Override public void remove(String host, String type, byte[] key) {}
         @Override public String getKnownHostsRepositoryID() { return "Mobile DB Manager pinned SHA256 fingerprint"; }
+        @Override public HostKey[] getHostKey() { return new HostKey[0]; }
+        @Override public HostKey[] getHostKey(String host, String type) { return new HostKey[0]; }
+    }
+
+    /**
+     * Repositorio para el primer uso: registra la huella SHA256 de la clave que
+     * presenta el servidor y siempre la rechaza (NOT_INCLUDED con «StrictHostKeyChecking
+     * yes»), para que JSch aborte la conexión antes de enviar cualquier credencial. La
+     * huella observada queda disponible para mostrarla y, si se confirma, fijarla.
+     */
+    static final class DiscoveringHostKeyRepository implements HostKeyRepository {
+        private volatile String observed;
+
+        String observed() {
+            return observed;
+        }
+
+        @Override
+        public int check(String host, byte[] key) {
+            try {
+                observed = "SHA256:" + Base64.getEncoder().withoutPadding()
+                        .encodeToString(MessageDigest.getInstance("SHA-256").digest(key));
+            } catch (Exception error) {
+                observed = null;
+            }
+            return NOT_INCLUDED;
+        }
+
+        @Override public void add(HostKey hostKey, UserInfo userInfo) {}
+        @Override public void remove(String host, String type) {}
+        @Override public void remove(String host, String type, byte[] key) {}
+        @Override public String getKnownHostsRepositoryID() { return "Mobile DB Manager TOFU discovery"; }
         @Override public HostKey[] getHostKey() { return new HostKey[0]; }
         @Override public HostKey[] getHostKey(String host, String type) { return new HostKey[0]; }
     }
@@ -314,7 +347,7 @@ final class DirectTransport {
             if (!proxyUsername.isEmpty()) {
                 String credentials = proxyUsername + ":" + proxyPassword;
                 request.append("Proxy-Authorization: Basic ")
-                        .append(Base64.encodeToString(credentials.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP))
+                        .append(Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)))
                         .append("\r\n");
             }
             request.append("\r\n");

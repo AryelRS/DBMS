@@ -96,6 +96,54 @@ Future<bool> confirmAction(
   return result ?? false;
 }
 
+/// Confirmación de confianza en el primer uso (TOFU) para un salto SSH sin huella
+/// fijada (S6). El motor no continúa la conexión hasta que se confirma o se
+/// rechaza aquí: rechazarla no conecta; confirmarla la guarda y reintenta.
+Future<bool> confirmSshHostKey(
+  BuildContext context, {
+  required String fingerprint,
+  required String hopName,
+}) async {
+  final result = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => AlertDialog(
+      title: const Text('Confirma la huella del servidor SSH'),
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '$hopName no tiene una huella SHA256 guardada. Compruébala con quien '
+            'administra el servidor antes de confirmar: si no coincide, la '
+            'conexión podría estar dirigiéndose a un servidor suplantado.',
+          ),
+          const SizedBox(height: 16),
+          SelectableText(
+            fingerprint,
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Rechazar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Confirmar y guardar'),
+        ),
+      ],
+    ),
+  );
+  return result ?? false;
+}
+
 /// Campo para contraseñas y frases de paso.
 ///
 /// Siempre está ofuscado y no ofrece «Mostrar»: Flutter desactiva copiar y

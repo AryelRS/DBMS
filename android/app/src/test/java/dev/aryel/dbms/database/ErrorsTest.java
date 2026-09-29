@@ -84,4 +84,12 @@ public class ErrorsTest {
         assertTrue(DirectErrors.constraintHint(new SQLException(
                 "User does not have permission to use the KILL statement.", "S0001", 6102)).startsWith("Tu usuario no tiene permiso"));
     }
+
+    @Test
+    public void aChangedSshHostKeyIsExplained() {
+        RuntimeException error = new RuntimeException("El intento de conexión falló",
+                new Exception("HostKey has been changed: [127.0.0.1]:52222"));
+        assertTrue(DirectErrors.friendlyMessage(error)
+                .startsWith("La clave del servidor SSH no coincide con la huella guardada"));
+    }
 }

@@ -124,6 +124,10 @@ final class DirectConnectionProbe {
         DirectTraceSocketFactory.begin(trace);
         try {
             connection = DirectJdbcConnectionFactory.open(config, DirectJson.optionalDatabase(config), true);
+        } catch (DirectSshUnknownHostKeyException unknown) {
+            // S6: huella sin fijar. Se traduce en el error identificable que espera
+            // Flutter, no en un paso más de la prueba (DatabaseBridge.run lo captura).
+            throw unknown;
         } catch (Throwable error) {
             failure = error;
         } finally {
@@ -206,14 +210,10 @@ final class DirectConnectionProbe {
             if (failure != null && failure.phase.equals("ssh")) {
                 step("ssh", "error", failure.message, -1);
             } else if (!trace.tunnel.isEmpty()) {
-                String pinned = config.optString("sshHostKeyFingerprint").trim();
-                String message = trace.tunnel + ".";
-                if (pinned.isEmpty() && !trace.sshHostKey.isEmpty()) {
-                    step("ssh", "warning", message + " Huella no fijada: comprueba y guarda " + trace.sshHostKey
-                            + " en el salto para verificar la identidad del servidor.", -1);
-                } else {
-                    step("ssh", "ok", message + (pinned.isEmpty() ? "" : " Huella verificada."), -1);
-                }
+                // Desde S6 el túnel solo llega a abrirse con la huella fijada y
+                // verificada: sin ella, connectSsh aborta antes con
+                // DirectSshUnknownHostKeyException (huella sin fijar, ver arriba).
+                step("ssh", "ok", trace.tunnel + ". Huella verificada.", -1);
             }
         }
         if (proxy && !ssh) {
@@ -327,6 +327,8 @@ final class DirectConnectionProbe {
             else throw new IllegalArgumentException("Motor no admitido: " + type);
             step("server", "ok", "Conexión directa establecida.", (System.nanoTime() - started) / 1_000_000);
             return finish(true, null, null, sslMode, trace);
+        } catch (DirectSshUnknownHostKeyException unknown) {
+            throw unknown;
         } catch (Throwable error) {
             Failure failure = classify(error, trace, ssh || proxy, sslMode);
             step(failure.phase, "error", failure.message, (System.nanoTime() - started) / 1_000_000);

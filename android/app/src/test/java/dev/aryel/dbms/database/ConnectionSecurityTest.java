@@ -64,14 +64,18 @@ public class ConnectionSecurityTest {
         assertTrue(verified.verifyCertificate());
         assertTrue(verified.verifyPeerName());
     }
+    /**
+     * S6: fijar la huella SHA256 de un salto no sobrescribe una ya guardada que no
+     * coincida (debe seguir fallando como antes, sin ofrecer reemplazarla), pero sí
+     * admite confirmar la primera huella o repetir la misma.
+     */
     @Test
-    public void productionSshRequiresPinnedHostBeforeNetworkAccess() throws Exception {
-        JSONObject config = new JSONObject().put("sshEnabled", true).put("isProduction", true);
-        assertThrows(IllegalArgumentException.class, () -> DirectTransport.assertSshIdentity(config));
-        config.put("sshHostKeyFingerprint", "SHA256:referencia");
-        DirectTransport.assertSshIdentity(config);
-        config.remove("sshHostKeyFingerprint");
-        config.put("isProduction", false);
-        DirectTransport.assertSshIdentity(config);
+    public void pinningAnSshHostKeyNeverOverwritesAMismatch() {
+        DirectSshProfileStore.validatePin("", "SHA256:nueva");
+        DirectSshProfileStore.validatePin("SHA256:igual", "SHA256:igual");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> DirectSshProfileStore.validatePin("SHA256:guardada", "SHA256:distinta"));
+        assertTrue(error.getMessage().contains("ya tiene una huella fijada"));
+        assertThrows(IllegalArgumentException.class, () -> DirectSshProfileStore.validatePin("", ""));
     }
 }

@@ -55,6 +55,12 @@ CHANGELOG.md                    registro de cambios por versión (scripts/versio
 
 Todas las respuestas llegan como `{data: …}`; los errores, como `PlatformException(database_error, mensaje)`. Las contraseñas y claves privadas guardadas nunca se devuelven.
 
+**Huella SSH sin fijar (`ssh_unknown_host_key`).** Cuando un salto SSH sin huella guardada llega a negociar con el servidor, Android observa la clave que presenta pero aborta antes de autenticarse (confianza en el primer uso): el error llega con código `ssh_unknown_host_key` y `details {fingerprint, profileId, profileName}` en vez de `database_error`, porque la huella y el nombre del salto no son secretos. `NativeDatabaseGateway.call` (`lib/core/database_gateway.dart`) es el único punto que lo intercepta, para no repetir el diálogo por pantalla: muestra «Confirma la huella del servidor SSH» (`confirmSshHostKey` en `lib/core/widgets.dart`) y, si se acepta, guarda la huella y reintenta la misma llamada una vez.
+- Con `profileId` (salto ya guardado): llama a `pinSshHostKey {profileId, fingerprint}` y repite el método original sin cambios; Android relee la huella del perfil actualizado.
+- Sin `profileId` (borrador de salto probado desde su propio formulario, argumento `profile`): la huella confirmada se añade al mismo borrador (`profile.hostKeyFingerprint`) y se reintenta con ese borrador.
+- Si se rechaza, o no hay dónde guardar la huella (ni `profileId` ni `profile`), se lanza el `DatabaseException` con el mensaje original: la conexión no se usa.
+- Una huella ya fijada que no coincide sigue fallando como antes (JSch la rechaza con `StrictHostKeyChecking=yes`); `pinSshHostKey` tampoco la sobrescribe si ya hay una guardada distinta.
+
 | Método | Argumentos | Resultado |
 | --- | --- | --- |
 | `listConnections` | — | Resúmenes sin secretos |
@@ -71,6 +77,7 @@ Todas las respuestas llegan como `{data: …}`; los errores, como `PlatformExcep
 | `diagnostics` | `connectionId, action, sessionId?, confirmedAction, productionConfirmation` | Sesiones, bloqueos o interrupción |
 | `redis` / `mongo` / `etcd` | `connectionId, action, …` | Acciones acotadas por motor |
 | `listSshProfiles` / `getSshProfile` / `saveSshProfile` / `deleteSshProfile` | perfil o `id` | Saltos sin contraseña |
+| `pinSshHostKey` | `profileId, fingerprint` | Fija la huella observada (TOFU); no sobrescribe una distinta ya fijada |
 | `listSshKeys` / `saveSshKey` / `deleteSshKey` | clave o `id` | Tipo, huella, `publicKey`, `authorizedKeysLine` |
 | `importSshKeyFile` | `name, passphrase, id?` | Importa desde el selector de Android |
 | `generateSshKey` | `name, algorithm` (`ed25519` o `rsa`) | Resumen con la clave pública |
@@ -116,9 +123,11 @@ Con túneles, `verify-full` comprueba el host configurado, no `127.0.0.1`:
 - **Instalación** (`DirectSshKeyInstaller`):
   - abre una sesión con la contraseña del salto y exige su huella;
   - ejecuta una orden POSIX idempotente y valida que el servidor responda `DBMS_OK`.
-- **Huellas:**
+- **Huellas (confianza en el primer uso, S6):**
   - la huella se calcula como SHA256 del blob de la clave del servidor;
-  - la prueba de conexión la muestra cuando falta para que pueda fijarse.
+  - `DirectTransport.connectSsh` exige una huella fijada para **toda** conexión SSH (prueba de conexión, prueba de túnel y uso normal), sin distinguir producción: ya no existe `StrictHostKeyChecking=no`;
+  - sin huella fijada, `DiscoveringHostKeyRepository` deja recibir la clave del servidor (para poder mostrarla) pero siempre la rechaza antes de autenticarse; `connectSsh` traduce ese rechazo en `DirectSshUnknownHostKeyException` (huella observada, `sshProfileId`, `sshProfileName`), que `DatabaseBridge` convierte en el error `ssh_unknown_host_key` descrito arriba;
+  - con huella fijada, `PinnedHostKeyRepository` solo acepta esa huella exacta; una que no coincide sigue fallando, sin ofrecer sobrescribirla.
 
 ## Diagnóstico de conexión
 

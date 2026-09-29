@@ -50,6 +50,7 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
             case "listSshProfiles": listSshProfiles(call); break;
             case "getSshProfile": getSshProfile(call); break;
             case "saveSshProfile": saveSshProfile(call); break;
+            case "pinSshHostKey": pinSshHostKey(call); break;
             case "deleteSshProfile": deleteSshProfile(call); break;
             case "listSshKeys": listSshKeys(call); break;
             case "saveSshKey": saveSshKey(call); break;
@@ -141,6 +142,16 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
         run(call, () -> {
             DirectSshProfileStore profiles = sshProfiles();
             return profiles.summary(profiles.save(DirectJson.requiredObject(call, "profile")));
+        });
+    }
+
+    /** Confirma la huella SHA256 observada en un salto sin huella fijada (S6, TOFU). */
+    public void pinSshHostKey(DatabaseCall call) {
+        run(call, () -> {
+            String id = DirectJson.required(call.getString("profileId"), "profileId");
+            String fingerprint = DirectJson.required(call.getString("fingerprint"), "fingerprint");
+            DirectSshProfileStore profiles = sshProfiles();
+            return profiles.summary(profiles.pinHostKey(id, fingerprint));
         });
     }
 
@@ -647,6 +658,10 @@ public final class DatabaseBridge implements MethodChannel.MethodCallHandler {
                 BridgeObject result = new BridgeObject();
                 result.put("data", value);
                 call.resolve(result);
+            } catch (DirectSshUnknownHostKeyException unknown) {
+                // Código propio con campo estructurado: huella y salto no son secretos,
+                // a diferencia del resto de causas que nunca se detallan a Flutter.
+                call.rejectSshUnknownHostKey(unknown);
             } catch (Throwable error) {
                 String message = DirectErrors.friendlyMessage(error);
                 Exception reportable = error instanceof Exception

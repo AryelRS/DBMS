@@ -46,21 +46,57 @@ public class SshTunnelProbeTest {
     }
 
     @Test
-    public void rejectsIncompleteOrUnpinnedProductionJumpBeforeNetwork() throws Exception {
+    public void rejectsIncompleteJumpConfigurationBeforeNetwork() throws Exception {
         JSONObject result = DirectSshTunnelProbe.test(jump().put("sshHost", ""));
         assertFalse(result.getBoolean("ok"));
         assertEquals("config", result.getString("phase"));
         assertEquals("config:error", phases(result));
-
-        result = DirectSshTunnelProbe.test(jump().put("isProduction", true));
-        assertEquals("config", result.getString("phase"));
-        assertTrue(result.getString("message").contains("huella"));
 
         result = DirectSshTunnelProbe.test(jump().put("sshEnabled", false));
         assertEquals("config", result.getString("phase"));
 
         result = DirectSshTunnelProbe.test(jump().put("proxyEnabled", true).put("proxyHost", ""));
         assertEquals("config", result.getString("phase"));
+    }
+
+    /**
+     * S6: ya no hay un camino especial para producción que falle antes de tocar la
+     * red; un salto sin huella (production o no) sigue las mismas fases que
+     * cualquier otro hasta que, si llega a negociar con el servidor, se le exige
+     * confianza en el primer uso (ver {@link #discoveringRepositoryCapturesFingerprintAndAlwaysRejects}).
+     * Aquí el puerto cerrado hace fallar la conexión antes de recibir ninguna clave.
+     */
+    @Test
+    public void productionJumpWithoutPinnedFingerprintFailsLikeAnyOtherJump() throws Exception {
+        int port;
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            port = server.getLocalPort();
+        }
+        JSONObject result = DirectSshTunnelProbe.test(jump().put("sshPort", port).put("isProduction", true));
+        assertFalse(result.getBoolean("ok"));
+        assertEquals("ssh", result.getString("phase"));
+    }
+
+    /**
+     * Lógica del repositorio de confianza en el primer uso (S6), aislada de JSch y de
+     * la red: registra la huella SHA256 de la clave presentada y siempre la rechaza
+     * (NOT_INCLUDED), para que DirectTransport.connectSsh aborte antes de autenticarse
+     * y pueda traducir el rechazo en DirectSshUnknownHostKeyException con esa huella.
+     */
+    @Test
+    public void discoveringRepositoryCapturesFingerprintAndAlwaysRejects() throws Exception {
+        DirectTransport.DiscoveringHostKeyRepository repository = new DirectTransport.DiscoveringHostKeyRepository();
+        assertNull(repository.observed());
+        byte[] key = "clave-de-servidor-de-prueba".getBytes(StandardCharsets.UTF_8);
+
+        int status = repository.check("servidor.interno", key);
+
+        assertEquals(com.jcraft.jsch.HostKeyRepository.NOT_INCLUDED, status);
+        String expected = "SHA256:" + Base64.getEncoder().withoutPadding()
+                .encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(key));
+        assertEquals(expected, repository.observed());
+        assertTrue(expected.startsWith("SHA256:"));
+        assertFalse(expected.contains("="));
     }
 
     @Test

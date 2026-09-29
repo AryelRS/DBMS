@@ -54,7 +54,6 @@ final class DirectSshTunnelProbe {
             if (sshPort <= 0 || sshPort > 65535) {
                 throw new IllegalArgumentException("El puerto SSH debe estar entre 1 y 65535");
             }
-            DirectTransport.assertSshIdentity(config);
         } catch (IllegalArgumentException error) {
             step("config", "error", DirectErrors.redact(error.getMessage()), -1);
             return finish(false, "config");
@@ -81,6 +80,10 @@ final class DirectSshTunnelProbe {
         started = System.nanoTime();
         try {
             session = DirectTransport.connectSsh(config);
+        } catch (DirectSshUnknownHostKeyException unknown) {
+            // S6: huella sin fijar. DatabaseBridge.run lo traduce en el error
+            // identificable que espera Flutter, no en un paso más de esta prueba.
+            throw unknown;
         } catch (Throwable error) {
             DirectConnectionProbe.Failure failure = DirectConnectionProbe.classify(
                     error, new DirectTraceSocketFactory.Trace(), true, "disable");
@@ -98,17 +101,13 @@ final class DirectSshTunnelProbe {
         try {
             long connectMs = elapsed(started);
             String fingerprint = DirectTransport.sha256Fingerprint(session.getHostKey());
-            String pinned = config.optString("sshHostKeyFingerprint").trim();
+            // Desde S6 solo se llega aquí con la huella fijada y verificada: sin ella,
+            // connectSsh aborta antes con DirectSshUnknownHostKeyException (arriba).
             String message = "SSH OK: " + sshHost + ":" + sshPort
                     + (proxy ? " mediante proxy HTTP " + config.optString("proxyHost").trim()
                             + ":" + config.optInt("proxyPort") : "")
                     + " · " + session.getServerVersion() + ". Autenticación aceptada.";
-            if (pinned.isEmpty()) {
-                step("ssh", "warning", message + " Huella no fijada: comprueba " + fingerprint
-                        + " con el administrador y guárdala en el salto.", connectMs);
-            } else {
-                step("ssh", "ok", message + " Huella verificada: " + fingerprint + ".", connectMs);
-            }
+            step("ssh", "ok", message + " Huella verificada: " + fingerprint + ".", connectMs);
             return forward(session) ? finish(true, "") : finish(false, "forward");
         } finally {
             session.disconnect();
