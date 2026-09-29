@@ -2,6 +2,12 @@
 
 Versiones de DBMS según [versionado semántico](https://semver.org/lang/es/). Se genera con `scripts/version.py crear` a partir de los commits; el número entre paréntesis es el `versionCode` de Android.
 
+## [0.5.1] - 2026-09-29 (7)
+
+### Mantenimiento
+
+- añadir script de compilación Android (`c06e6fc`)
+
 ## [0.5.0] - 2026-09-29 (6)
 
 ### Novedades
