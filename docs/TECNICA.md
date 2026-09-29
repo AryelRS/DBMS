@@ -68,13 +68,13 @@ Todas las respuestas llegan como `{data: …}`; los errores, como `PlatformExcep
 | `saveConnection` | `connection` | Resumen; los secretos vacíos conservan los guardados |
 | `deleteConnection` | `id` | `{ok}` |
 | `testConnection` | `connection` | `{ok, message, phase, steps[], elapsedMs, serverVersion?, database?, tls?}` |
-| `query` | `connectionId, sql, readOnly, confirmedWrite, productionConfirmation, parameters?, database?, schema?, offset, pageSize, executionId` | Columnas, filas, filas afectadas, tiempo |
+| `query` | `connectionId, sql, readOnly, confirmedWrite, productionConfirmation, parameters?, database?, schema?, offset, pageSize, executionId` | Columnas, filas, filas afectadas, tiempo, `has_more`, `offset` y `limit_reached` (las páginas llegan hasta 10.000 filas; más allá, exportación completa). En SQL Server el límite de filas solo se aplica a lecturas: jTDS lo traduce en `SET ROWCOUNT`, que también recortaría escrituras |
 | `script` | `connectionId, statements[], readOnly, confirmedWrite, productionConfirmation, stopOnError, transaction, database?, schema?, pageSize, executionId` | Resultado por sentencia, `failedIndex`, `committed`, `rolledBack`, `cancelled` |
 | `exportQuery` | `connectionId, sql, format` (`csv`, `json`, `xlsx`), `parameters?, database?, schema?, maxRows, executionId` | `{exportId, rows, truncated}`; archivo en la caché privada, guardado o compartido después por `dev.aryel.dbms/files` (`saveExport`, `shareExport`, `discardExport`) |
 | `cancel` | `executionId` | Cancela la consulta, el script o la exportación en curso |
 | `metadata` | `connectionId, kind, database?, schema?, table?, filter?, limit, offset` | Bases, esquemas, tablas, columnas, índices (`indexes`) o claves foráneas (`foreign-keys`, una fila por columna con `seq`, `on_update` y `on_delete`). Las columnas de PostgreSQL añaden `column_type` e `identity`, y las de MySQL/MariaDB `column_type`, `default_sql`, `collation`, `on_update` e `invisible`. Ambos motores añaden `generated`: son campos complementarios que el diseñador necesita para modificar columnas |
 | `tableTransaction` | `connectionId, table, changes[], confirmedWrite, productionConfirmation` | Cambios en una transacción con reversión íntegra |
-| `diagnostics` | `connectionId, action, sessionId?, confirmedAction, productionConfirmation` | Sesiones, bloqueos o interrupción |
+| `diagnostics` | `connectionId, action, sessionId?, confirmedAction, productionConfirmation` | Sesiones, bloqueos o interrupción. Sin permisos para ver bloqueos (MySQL: SELECT sobre `performance_schema`; MariaDB: PROCESS) o con `performance_schema` desactivado, responde con una explicación en vez de una lista vacía |
 | `redis` / `mongo` / `etcd` | `connectionId, action, …` | Acciones acotadas por motor |
 | `listSshProfiles` / `getSshProfile` / `saveSshProfile` / `deleteSshProfile` | perfil o `id` | Saltos sin contraseña |
 | `pinSshHostKey` | `profileId, fingerprint` | Fija la huella observada (TOFU); no sobrescribe una distinta ya fijada |
@@ -214,16 +214,18 @@ scripts/secretos_pruebas.py guardar < destinos.json && shred -u destinos.json
 scripts/secretos_pruebas.py ejecutar -d <id-adb> [--solo TEXTO]
 ```
 
-`integration_test/datos_real_test.dart` prueba la manipulación de datos (metadatos, filtros, scripts, transacciones de filas, exportación completa, DDL del diseñador y recorridos de interfaz) contra bases desechables en Docker:
+`integration_test/datos_real_test.dart` prueba la manipulación de datos contra bases desechables en Docker: metadatos, filtros, scripts, transacciones de filas, exportación completa, DDL del diseñador, diagnósticos, paginación, el salto SSH y recorridos de interfaz.
 
 ```bash
-scripts/pruebas_datos.py iniciar [--mariadb]   # PostgreSQL 16 y MySQL 8.4 (MariaDB 11.4 opcional)
+scripts/pruebas_datos.py iniciar [--mariadb] [--sqlserver] [--ssh]   # PostgreSQL 16 y MySQL 8.4; MariaDB 11.4, SQL Server 2022 y un salto SSH, opcionales
 scripts/pruebas_datos.py ejecutar -d <id-adb> [-- --plain-name "texto"]
 scripts/pruebas_datos.py precargar -d <id-adb> [--reinstalar]
 scripts/pruebas_datos.py detener
 ```
 
-`ejecutar` precarga «Pruebas PostgreSQL» y «Pruebas MySQL» antes de las pruebas; `flutter test` instala encima y conserva los datos, y la prueba «precarga:» consulta cada base con la conexión guardada. Al terminar reinstala la app de depuración con ambas conexiones guardadas y deja `adb reverse` activo para probar a mano. `precargar` hace solo esa parte, por ejemplo tras recrear los contenedores, que cambian de contraseña. Las conexiones con el mismo nombre se actualizan. `detener` retira los `adb reverse` de estos puertos.
+Cada motor tiene dos usuarios: `dbms_app`, con permisos para ver y terminar sesiones, y `dbms_lectura`, que solo lee y sirve para probar la falta de permisos. MySQL arranca con `performance_schema` activo. El salto SSH es un sshd de Alpine que reenvía hacia la IP del contenedor de PostgreSQL; el script guarda las huellas reales de sus claves.
+
+`ejecutar` precarga una conexión «Pruebas …» por motor en marcha antes de las pruebas; `flutter test` instala encima y conserva los datos, y la prueba «precarga:» consulta cada base con la conexión guardada. Al terminar reinstala la app de depuración con ambas conexiones guardadas y deja `adb reverse` activo para probar a mano. `precargar` hace solo esa parte, por ejemplo tras recrear los contenedores, que cambian de contraseña. Las conexiones con el mismo nombre se actualizan. `detener` retira los `adb reverse` de estos puertos.
 
 Las contraseñas son aleatorias y solo viven en `$XDG_RUNTIME_DIR` mientras existen los contenedores. Las pruebas fijan la orientación vertical; la de autocompletado en MySQL gira a horizontal a propósito.
 

@@ -1,6 +1,6 @@
 # Estado y continuidad
 
-Última actualización: **29 de septiembre de 2026**.
+Última actualización: **29 de septiembre de 2026** (segunda entrega).
 
 ## Objetivo y decisiones
 
@@ -16,7 +16,7 @@ Se reutiliza el motor Android mediante un puente Flutter, conservando almacenami
 | 1. Motor Android | Puente, motor, cifrado y seguridad integrados; APK compilado | Completada; integración con servidores reales en fase 5 |
 | 2. Interfaz Flutter | Catálogo, formulario, consultas y exploración en móvil/tableta | Implementada; 14 pruebas Flutter aprobadas; dispositivo físico pendiente |
 | 3. Notificaciones | Pushwoosh/HMS opcional; verificar ausencia GMS/FCM | Integración y auditoría completadas; recepción real pendiente |
-| 4. Paridad | Completar matriz, edición transaccional, SSH, diagnósticos y exportaciones | En curso: SSH, scripts SQL, edición de filas, autocompletado, diseñador de tablas (incluida la modificación de columnas y las FK compuestas) y exportación completa comprobados en el teléfono con PostgreSQL y MySQL |
+| 4. Paridad | Completar matriz, edición transaccional, SSH, diagnósticos y exportaciones | En curso: SSH (con confianza en el primer uso), scripts SQL, edición de filas, autocompletado, diagnósticos, paginación, diseñador de tablas y exportación completa comprobados en el teléfono con PostgreSQL, MySQL, MariaDB y, salvo el diseñador, SQL Server 2022 |
 | 5. Validación y distribución | Integraciones reales, dispositivos Google/Huawei, accesibilidad y firma | Pendiente |
 
 ## Registro de las sesiones del 24 y 25 de septiembre
@@ -349,19 +349,78 @@ Las pruebas de widgets no lo veían: no simulaban la barra de estado ni la cabec
 
 **Siguiente acción reproducible:** `scripts/pruebas_datos.py iniciar --mariadb` y `ejecutar -d <id>`. Para probar a mano, abrir «Pruebas PostgreSQL» → `public` → `notas` → «Estructura» → menú de `id` → «Modificar columna».
 
+## Pendientes resueltos: diagnósticos, paginación, SQL Server y seguridad (29 de septiembre)
+
+El usuario pidió resolver lo pendiente. Un agente en un worktree aislado trabajó los hallazgos de seguridad sin usar el teléfono. El coordinador revisó su diff, lo integró por hallazgo y lo comprobó en el dispositivo. El resto lo hizo el coordinador.
+
+**Defectos reales encontrados por las pruebas en el teléfono:**
+
+| Defecto | Efecto | Commit |
+| --- | --- | --- |
+| `pg_cancel_backend`/`pg_terminate_backend` recibían el PID como `bigint` | Cancelar o terminar sesiones en PostgreSQL nunca funcionó | `c1d5d89` |
+| El motor limitaba la consola a 500 de desplazamiento y 501 filas | La página 11 mostraba una fila y no había más, sin aviso | `d7cd7b5` |
+| El grupo solo comprobaba `isClosed()`; jTDS no implementa `isValid` | Tras terminar una sesión ociosa, la consulta siguiente fallaba | `047e55d`, `71c977b` |
+| jTDS traduce `setMaxRows` en `SET ROWCOUNT` | En SQL Server, un script que insertaba 2.500 filas insertaba 51 y lo daba por bueno | `774926a` |
+| `SELECT ... INTO` se clasificaba como lectura (S14) | Creaba tablas en conexiones de solo lectura | `774926a` y el cambio de solo lectura en el servidor |
+| Bloqueos en MySQL sin `performance_schema` o sin permisos | Lista vacía o error crudo | `c1d5d89` |
+
+**Cambios:**
+- Consola: «Página anterior», pie con el rango de filas y aviso para exportar más allá de 10.000 filas.
+- Explicaciones en español para la falta de permisos y para los errores de SQL Server: 515, 2627/2601, 547, 229… y 6102.
+- Diagnósticos avisan de que MySQL sin PROCESS solo muestra sesiones propias y ocultan el prefijo `SET STATEMENT ... FOR` de MariaDB.
+- Solo lectura impuesta también por el servidor. En PostgreSQL, `readOnlyMode=always` hace que `nextval` se rechace; en MySQL/MariaDB se usa `assureReadOnly`. El grupo conserva el modo de solo lectura.
+- `pruebas_datos.py` ahora ofrece:
+  - `performance_schema` activo en MySQL;
+  - `dbms_app` con permisos de monitorización y `dbms_lectura` sin ellos;
+  - `--sqlserver`: SQL Server 2022 con los mismos datos; la contraseña de sa no sale del contenedor;
+  - `--ssh`: un sshd desechable que salta hacia PostgreSQL y guarda las huellas reales.
+
+**Seguridad S4, S5, S6, S10 y S11** (`4700876`, `31cb1c4`, `724979b`, `8415caf`, `4d73bf4`). Detalle y evidencia en `SEGURIDAD.md`.
+- S6: confianza en el primer uso, con un sshd real.
+- S10: `FLAG_SECURE`. `dumpsys window` muestra `SECURE` y `screencap` no obtiene imagen.
+- S11: AAD, con migración real desde la v0.4.0.
+- S4/S5: manifiesto fusionado sin componentes push exportados.
+
+El agente partió de la v0.3.0. Su parche se aplicó con fusión a tres vías sin conflictos.
+
+**Bloqueo de entorno.** Al automatizar el selector de documentos, MIUI rechazó `adb shell input` con:
+`java.lang.SecurityException: Injecting to another application requires INJECT_EVENTS permission`.
+Guardar, compartir e importar con el selector siguen como prueba manual; ver pendiente 1.
+
+**Prueba real:** **53/53** en el Redmi Note 9S (Android 12), sin omitidas, con:
+- PostgreSQL 16.15, MySQL 8.4.11, MariaDB 11.4.13 y SQL Server 2022 CU27 (16.0.4295.3);
+- un salto SSH (OpenSSH de Alpine 3.20).
+
+Evidencia en el teléfono:
+- `nextval` en solo lectura: el servidor lo rechaza («cannot execute nextval() in a read-only transaction»).
+- `SELECT ... INTO`: la app lo rechaza en los cuatro motores.
+- Sin contraseñas (9 secretos) en la salida ni en 8.752 líneas de logcat.
+
+**Comprobaciones:** `flutter analyze` sin avisos; Flutter **314** pruebas; JUnit **137**; APK de depuración; auditoría sin Firebase/GMS.
+
+**Siguiente acción reproducible:**
+```
+scripts/pruebas_datos.py iniciar --mariadb --sqlserver --ssh
+scripts/pruebas_datos.py ejecutar -d <id>
+```
+Para probar a mano:
+- Diagnósticos: Explorar → «Diagnósticos» con una consulta larga en otra sesión.
+- «Proteger pantalla»: en Ajustes.
+- Selector: exportar y «Guardar página CSV».
+
 ## Pendientes priorizados
 
-0. Seguridad (ver `SEGURIDAD.md`): excluir componentes Huawei/Pushwoosh exportados cuando no estén configurados (S4, S5); confirmar la huella SSH en el primer uso (S6); opción `FLAG_SECURE` (S10); AAD en la bóveda con migración (S11).
-1. Próxima entrega de interfaz: administrar saltos SSH y claves, importar archivos mediante el selector nativo y seleccionar el salto desde el formulario. Reutilizar los métodos del puente existentes, sin devolver claves a Flutter; añadir pruebas de selección y conservación de credenciales. La integración inicial está terminada; no repetir su creación.
-2. Datos, siguiente entrega:
-   - Probar a mano el guardado y compartir de la exportación completa y de `.sql` con el selector real de Android. `integration_test` no puede manejar el selector del sistema.
-   - Diseñador: editar restricciones CHECK y reordenar columnas (MySQL `AFTER`); cambiar la clave primaria de una tabla existente.
-   - SQL Server real para habilitar su diseñador y validar scripts y exportación.
-   - Validar en el teléfono los diagnósticos y la paginación de la consola.
-3. Revisar el resto de `PARIDAD.md` con bases desechables (`scripts/pruebas_datos.py`) y registrar versión del servidor y dispositivo.
-4. Completar administración avanzada y traducir mensajes heredados visibles al usuario.
-5. Configurar Pushwoosh/HMS fuera de Git y probar recepción con app activa, en segundo plano y cerrada.
-6. Probar móvil/tableta físicos, teclado, orientación, texto ampliado y retorno.
+0. Seguridad (ver `SEGURIDAD.md`). Pendientes:
+   - S14 en SQL Server, donde jTDS no permite imponer la lectura en el servidor y solo queda el clasificador léxico;
+   - S12: reglas `keep` para activar R8.
+1. Selector real de Android: guardar y compartir la exportación y `.sql`, e importar un archivo de clave SSH. En el Redmi, adb no puede pulsar en otra app: `SecurityException: Injecting to another application requires INJECT_EVENTS permission`. Hay dos salidas:
+   - prueba manual;
+   - activar «Depuración USB (ajustes de seguridad)» en las opciones de desarrollador de MIUI y automatizarla con uiautomator. El selector es DocumentsUI de Google: carpeta Descargas y botón `android:id/button1` («GUARDAR»).
+2. Diseñador para SQL Server: tipos T-SQL, `IDENTITY`, `sp_rename` y restricciones DEFAULT con nombre. Las demás funciones de datos ya están comprobadas con SQL Server 2022.
+3. Diseñador: editar restricciones CHECK, reordenar columnas (MySQL `AFTER`) y cambiar la clave primaria de una tabla existente.
+4. Edición en la interfaz de Redis (valores y TTL), MongoDB (documentos) y etcd (put/delete). Validar en el teléfono el historial, el SQL guardado, los parámetros y Explain.
+5. Configurar Pushwoosh/HMS fuera de Git y probar la recepción con la app activa, en segundo plano y cerrada, en un dispositivo Huawei.
+6. Probar tabletas físicas, ratón y stylus; texto ampliado y retorno en el teléfono.
 7. Preparar firma y distribución cuando el usuario lo solicite; no ejecutar `git push` ni publicar releases sin petición explícita.
 
 ## Integración del trabajo de otra sesión
