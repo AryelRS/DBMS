@@ -1,5 +1,7 @@
 import 'package:dbms/core/database_gateway.dart';
 import 'package:dbms/core/workspace.dart';
+import 'package:dbms/core/app_theme.dart';
+import 'package:dbms/core/ui.dart';
 import 'package:dbms/features/browse/relational/table_data_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +10,7 @@ class TableGateway implements DatabaseGateway {
   final calls = <(String, Json)>[];
   bool noKey = false, failCommit = false, failScript = false;
   int rowCount = 1;
+  bool wide = false;
   List<Json> indexes = [
     {
       'name': 'idx_nombre',
@@ -42,6 +45,12 @@ class TableGateway implements DatabaseGateway {
       if (arguments['kind'] == 'columns' && arguments['table'] == 'otra') {
         return otraColumns;
       }
+      if (wide) {
+        return [
+          for (var i = 0; i < 30; i++)
+            {'name': 'columna_$i', 'data_type': 'text', 'is_nullable': true},
+        ];
+      }
       return [
         {
           'name': 'id',
@@ -65,6 +74,21 @@ class TableGateway implements DatabaseGateway {
       ];
     }
     if (method == 'query') {
+      if (wide) {
+        return {
+          'columns': [for (var i = 0; i < 30; i++) 'columna_$i'],
+          'rows': List.generate(
+            rowCount,
+            (row) => List.generate(
+              30,
+              (col) => col.isEven
+                  ? null
+                  : 'Fila $row: texto extenso de la columna $col',
+            ),
+          ),
+          'has_more': false,
+        };
+      }
       return {
         'columns': ['id', 'nombre', 'monto'],
         // 500+ evita coincidir con las etiquetas de tamaño de página (20/30/50/100).
@@ -129,6 +153,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
+        theme: DbmsTheme.material(Brightness.dark),
         home: TablePage(
           workspace: workspace ?? Workspace(gateway),
           connection: {
@@ -210,8 +235,8 @@ void main() {
       );
       expect(
         tester
-            .widget<FilledButton>(
-              find.widgetWithText(FilledButton, 'Insertar fila'),
+            .widget<DbmsButton>(
+              find.widgetWithText(DbmsButton, 'Insertar fila'),
             )
             .onPressed,
         isNull,
@@ -227,8 +252,8 @@ void main() {
       );
       expect(
         tester
-            .widget<FilledButton>(
-              find.widgetWithText(FilledButton, 'Insertar fila'),
+            .widget<DbmsButton>(
+              find.widgetWithText(DbmsButton, 'Insertar fila'),
             )
             .onPressed,
         isNull,
@@ -248,8 +273,8 @@ void main() {
       expect(find.text('Añadir filtro'), findsOneWidget);
       expect(
         tester
-            .widget<ActionChip>(
-              find.widgetWithText(ActionChip, 'Añadir filtro'),
+            .widget<DbmsButton>(
+              find.widgetWithText(DbmsButton, 'Añadir filtro'),
             )
             .onPressed,
         isNotNull,
@@ -536,17 +561,17 @@ void main() {
       );
       expect(
         tester
-            .widget<ActionChip>(
-              find.widgetWithText(ActionChip, 'Añadir filtro'),
+            .widget<DbmsButton>(
+              find.widgetWithText(DbmsButton, 'Añadir filtro'),
             )
             .onPressed,
         isNull,
       );
       expect(
         tester
-            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '50'))
-            .onSelected,
-        isNull,
+            .widget<PopupMenuButton<int>>(find.byType(PopupMenuButton<int>))
+            .enabled,
+        isFalse,
       );
     },
   );
@@ -619,25 +644,35 @@ void main() {
     },
   );
 
-  testWidgets('editor de celda a 360 px conserva acceso a cancelar', (
-    tester,
-  ) async {
-    final gateway = TableGateway();
-    await launch(tester, gateway, size: const Size(360, 800));
-    await click(tester, find.text('Original 0'));
-    await click(tester, find.text('Editar valor'));
-    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-    addTearDown(tester.view.resetViewInsets);
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Valor de nombre'),
-      'Algo',
-    );
-    await click(tester, find.text('Cancelar'));
-    expect(find.byType(AlertDialog), findsNothing);
-    expect(tester.takeException(), isNull);
-    expect(gateway.calls.any((call) => call.$1 == 'tableTransaction'), false);
-  });
+  testWidgets(
+    'detalle y editor de fila a 360 px conservan cancelar con teclado',
+    (tester) async {
+      final gateway = TableGateway();
+      await launch(tester, gateway, size: const Size(360, 800));
+      await click(tester, find.text('Original 0'));
+      expect(find.text('Fila #1'), findsOneWidget);
+      await click(tester, find.text('Editar fila'));
+      await choose(
+        tester,
+        find.widgetWithText(
+          DropdownButtonFormField<String>,
+          'Acción para nombre',
+        ),
+        'Asignar valor',
+      );
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Valor de nombre'),
+        'Algo',
+      );
+      await click(tester, find.text('Cancelar'));
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+      expect(gateway.calls.any((call) => call.$1 == 'tableTransaction'), false);
+    },
+  );
 
   testWidgets(
     'Exportar todo llama a exportQuery con los filtros y el orden actuales, sin límite',
@@ -686,6 +721,111 @@ void main() {
     },
   );
 
+  for (final size in [
+    const Size(360, 800),
+    const Size(800, 360),
+    const Size(600, 960),
+    const Size(800, 1280),
+    const Size(1280, 800),
+  ]) {
+    testWidgets('rejilla extensa y cabecera fija sin desbordamiento a $size', (
+      tester,
+    ) async {
+      final gateway = TableGateway()
+        ..wide = true
+        ..rowCount = 31;
+      await launch(tester, gateway, readOnly: true, size: size);
+      expect(tester.takeException(), isNull);
+      final rows = find.byKey(const ValueKey('table-rows'));
+      final headingY = tester.getTopLeft(find.text('columna_0')).dy;
+      await tester.dragFrom(
+        Offset(
+          80,
+          tester.getTopLeft(rows).dy + tester.getSize(rows).height / 2,
+        ),
+        const Offset(0, -500),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<ListView>(rows).controller!.offset, greaterThan(0));
+      expect(tester.getTopLeft(find.text('columna_0')).dy, headingY);
+      expect(tester.takeException(), isNull);
+      await tester.drag(
+        find.byKey(const ValueKey('table-horizontal-scroll')),
+        const Offset(-1100, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('columna_0')).dx, lessThan(0));
+      expect(find.text('Página 1 · 30 filas'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'NULL y fila móvil de solo lectura conservan detalle sin edición',
+    (tester) async {
+      final gateway = TableGateway()..wide = true;
+      await launch(tester, gateway, readOnly: true, size: const Size(360, 800));
+      final nullCell = find.text('NULL').first;
+      expect(tester.widget<Text>(nullCell).style!.fontStyle, FontStyle.italic);
+      await click(tester, nullCell);
+      expect(find.text('Fila #1'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('columna_29'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Editar fila'), findsNothing);
+      expect(find.text('Eliminar fila'), findsNothing);
+      await click(tester, find.text('Cerrar'));
+      expect(gateway.calls.any((call) => call.$1 == 'tableTransaction'), false);
+    },
+  );
+
+  testWidgets('tabla con texto al doble conserva cabeceras y acciones', (
+    tester,
+  ) async {
+    final gateway = TableGateway()..rowCount = 31;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await launch(tester, gateway, size: const Size(360, 800));
+    expect(tester.takeException(), isNull);
+    await click(tester, find.text('Original 0'));
+    expect(find.text('Fila #1'), findsOneWidget);
+    await click(tester, find.text('Cerrar'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reabrir formulario conserva el valor pendiente de la fila', (
+    tester,
+  ) async {
+    final gateway = TableGateway();
+    await launch(tester, gateway);
+    await click(tester, find.text('Original 0'));
+    await click(tester, find.text('Editar valor'));
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Valor de nombre'),
+      'Edición pendiente',
+    );
+    await click(tester, find.text('Guardar'));
+    await click(tester, find.byTooltip('Editar fila'));
+    await choose(
+      tester,
+      find.widgetWithText(
+        DropdownButtonFormField<String>,
+        'Acción para nombre',
+      ),
+      'Asignar valor',
+    );
+    final field = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Valor de nombre'),
+    );
+    expect(field.controller!.text, 'Edición pendiente');
+    await click(tester, find.text('Cancelar'));
+    expect(find.text('Cambios pendientes (1/100)'), findsOneWidget);
+  });
+
   group('Estructura: operaciones DDL envían el payload de script', () {
     Future<void> openStructure(
       WidgetTester tester,
@@ -707,7 +847,7 @@ void main() {
         'activo',
       );
       await tester.pumpAndSettle();
-      await click(tester, find.widgetWithText(FilledButton, 'Añadir'));
+      await click(tester, find.widgetWithText(DbmsButton, 'Añadir'));
       await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
       final request = lastScript(gateway);
       expect(request['statements'], [
@@ -733,7 +873,7 @@ void main() {
         find.widgetWithText(TextField, 'Nuevo nombre de «nombre»'),
         'apodo',
       );
-      await click(tester, find.widgetWithText(FilledButton, 'Guardar'));
+      await click(tester, find.widgetWithText(DbmsButton, 'Guardar'));
       await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
       expect(lastScript(gateway)['statements'], [
         'ALTER TABLE "public"."personas" RENAME COLUMN "nombre" TO "apodo"',
@@ -768,7 +908,7 @@ void main() {
         'idx_monto',
       );
       await click(tester, find.widgetWithText(FilterChip, 'monto'));
-      await click(tester, find.widgetWithText(FilledButton, 'Añadir'));
+      await click(tester, find.widgetWithText(DbmsButton, 'Añadir'));
       await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
       expect(lastScript(gateway)['statements'], [
         'CREATE INDEX "idx_monto" ON "public"."personas" ("monto")',
@@ -820,7 +960,7 @@ void main() {
         ),
         isTrue,
       );
-      await click(tester, find.widgetWithText(FilledButton, 'Añadir'));
+      await click(tester, find.widgetWithText(DbmsButton, 'Añadir'));
       await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
       expect(lastScript(gateway)['statements'], [
         'ALTER TABLE "public"."personas" ADD CONSTRAINT "fk_x" '
@@ -851,7 +991,7 @@ void main() {
           find.widgetWithText(TextField, 'Nuevo nombre de «personas»'),
           'clientes',
         );
-        await click(tester, find.widgetWithText(FilledButton, 'Guardar'));
+        await click(tester, find.widgetWithText(DbmsButton, 'Guardar'));
         expect(
           find.textContaining('Se ejecuta en una única transacción'),
           findsOneWidget,
@@ -875,9 +1015,7 @@ void main() {
         );
         expect(
           tester
-              .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'Eliminar'),
-              )
+              .widget<DbmsButton>(find.widgetWithText(DbmsButton, 'Eliminar'))
               .onPressed,
           isNull,
         );
@@ -888,9 +1026,7 @@ void main() {
         await tester.pump();
         expect(
           tester
-              .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'Eliminar'),
-              )
+              .widget<DbmsButton>(find.widgetWithText(DbmsButton, 'Eliminar'))
               .onPressed,
           isNull,
         );
@@ -899,7 +1035,7 @@ void main() {
           'public.personas',
         );
         await tester.pump();
-        await click(tester, find.widgetWithText(FilledButton, 'Eliminar'));
+        await click(tester, find.widgetWithText(DbmsButton, 'Eliminar'));
         await click(tester, find.widgetWithText(FilledButton, 'Confirmar'));
         expect(lastScript(gateway)['statements'], [
           'DROP TABLE "public"."personas"',

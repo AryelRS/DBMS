@@ -2,7 +2,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../core/database_gateway.dart';
+import '../../../core/adaptive.dart';
+import '../../../core/app_theme.dart';
+import '../../../core/ui.dart';
 import '../../../core/workspace.dart';
+import '../../../core/workspace_navigation.dart';
 import '../../../core/widgets.dart';
 import '../../../core/cell_value.dart';
 import '../../../core/full_export.dart';
@@ -54,8 +58,22 @@ class _TablePageState extends State<TablePage>
     loadColumns();
   }
 
+  WorkspaceNavigation? navigation;
+  Route<dynamic>? guardedRoute;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (guardedRoute != null) navigation?.guards.remove(guardedRoute);
+    navigation = WorkspaceNavigation.maybeOf(context);
+    guardedRoute = ModalRoute.of(context);
+    if (guardedRoute != null) {
+      navigation?.guards[guardedRoute!] = prepareToLeave;
+    }
+  }
+
   @override
   void dispose() {
+    if (guardedRoute != null) navigation?.guards.remove(guardedRoute);
     tabController.dispose();
     super.dispose();
   }
@@ -86,7 +104,8 @@ class _TablePageState extends State<TablePage>
     }
   }
 
-  void openConsole() {
+  Future<void> openConsole() async {
+    if (!await prepareToLeave() || !mounted) return;
     final type = widget.connection['dbType'] as String;
     final sql = openTableConsoleSql(type, widget.schema, widget.table);
     // Vacía la pila para volver a la navegación principal antes de saltar a
@@ -121,35 +140,43 @@ class _TablePageState extends State<TablePage>
     if (mounted) Navigator.pop(context, true);
   }
 
-  Future<void> leave() async {
+  Future<bool> prepareToLeave() async {
     final dataState = dataKey.currentState;
-    if (dataState == null || dataState.busy) return;
-    if (dataState.changes.isNotEmpty) {
+    if (dataState?.busy == true) return false;
+    if (dataState != null && dataState.changes.isNotEmpty) {
       final accepted = await confirmAction(
         context,
         title: 'Descartar cambios pendientes',
         message:
             'Los ${dataState.changes.length} cambios todavía no se han enviado a la base.',
       );
-      if (!mounted || !accepted) return;
+      if (!mounted || !accepted) return false;
       dataState.setState(dataState.changes.clear);
       // PopScope debe recibir primero el nuevo estado de la cola.
       await WidgetsBinding.instance.endOfFrame;
     }
-    if (mounted) Navigator.pop(context);
+    return mounted;
+  }
+
+  Future<void> leave() async {
+    if (await prepareToLeave() && mounted) Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop:
-        !(dataKey.currentState?.busy ?? false) &&
-        (dataKey.currentState?.changes.isEmpty ?? true),
+    // La cola vive en el hijo y cambia sin reconstruir esta página. Resolver
+    // la salida con su estado actual evita descartar cambios por un canPop obsoleto.
+    canPop: false,
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) leave();
     },
     child: Scaffold(
       appBar: AppBar(
-        title: Text(widget.isView ? '${widget.table} · Vista' : widget.table),
+        title: Text(
+          widget.isView ? '${widget.table} · Vista' : widget.table,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         bottom: busy || error != null || columns.isEmpty
             ? null
             : TabBar(
@@ -193,12 +220,14 @@ class _TablePageState extends State<TablePage>
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
                 '${widget.connection['name']} · ${widget.database} / ${widget.schema}',
-                style: Theme.of(context).textTheme.titleMedium,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
           ),
@@ -296,6 +325,9 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
   int offset = 0;
   bool busy = true, more = false;
   String? error;
+  int? selectedRow;
+  final horizontalScroll = ScrollController();
+  final verticalScroll = ScrollController();
   @override
   bool get wantKeepAlive => true;
   bool get hasKey =>
@@ -318,6 +350,13 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
   void initState() {
     super.initState();
     load(0);
+  }
+
+  @override
+  void dispose() {
+    horizontalScroll.dispose();
+    verticalScroll.dispose();
+    super.dispose();
   }
 
   Future<void> load(int requestedOffset) async {
@@ -356,6 +395,7 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
         names = List<String>.from(result['columns'] as List);
         rows = loaded.take(pageSize).toList();
         offset = requestedOffset;
+        selectedRow = null;
         more = loaded.length > pageSize || result['has_more'] == true;
       });
     } catch (failure) {
@@ -520,10 +560,15 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
       showMessage(context, 'Se alcanzó el máximo de 100 cambios pendientes.');
       return;
     }
+    final update = row == null ? null : pendingUpdate(row);
     final values = await showDialog<Json>(
       context: context,
-      builder: (_) =>
-          _RowEditor(columns: widget.columns, names: names, row: row),
+      builder: (_) => _RowEditor(
+        columns: widget.columns,
+        names: names,
+        row: row,
+        pendingValues: update == null ? const {} : update['values'] as Json,
+      ),
     );
     if (!mounted || values == null) return;
     if (row == null) {
@@ -715,7 +760,7 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
                             ),
                           Align(
                             alignment: Alignment.centerRight,
-                            child: TextButton(
+                            child: DbmsButton(
                               onPressed: () {
                                 setDialogState(
                                   () => setState(
@@ -738,11 +783,12 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
             ),
           ),
           actions: [
-            TextButton(
+            DbmsButton(
               onPressed: () => Navigator.pop(dialogContext, false),
               child: const Text('Cancelar'),
             ),
-            FilledButton(
+            DbmsButton(
+              primary: true,
               onPressed: changes.isEmpty
                   ? null
                   : () => Navigator.pop(dialogContext, true),
@@ -811,37 +857,36 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
     }
   }
 
-  TextStyle? cellStyle(
+  TextStyle cellStyle(
     dynamic value, {
     required bool edited,
     required bool deleting,
-  }) {
-    final base = nullCellStyle(context, value);
-    if (deleting) {
-      return (base ?? const TextStyle()).copyWith(
-        decoration: TextDecoration.lineThrough,
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
-      );
-    }
-    if (edited) {
-      return (base ?? const TextStyle()).copyWith(
-        fontWeight: FontWeight.bold,
-        color: Theme.of(context).colorScheme.primary,
-      );
-    }
-    return base;
-  }
+  }) => TextStyle(
+    fontSize: 13,
+    color: deleting || value == null
+        ? Theme.of(context).colorScheme.onSurfaceVariant
+        : edited
+        ? DbmsColors.accent
+        : Theme.of(context).colorScheme.onSurface,
+    fontStyle: value == null ? FontStyle.italic : FontStyle.normal,
+    fontWeight: edited ? FontWeight.w600 : FontWeight.normal,
+    decoration: deleting ? TextDecoration.lineThrough : null,
+  );
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final locked = changes.isNotEmpty;
-    return Column(
-      children: [
-        Expanded(child: _content(context, locked)),
-        // Barra fija: con muchas filas, las acciones no quedan fuera de pantalla.
-        if (changes.isNotEmpty) _pendingBar(context),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact =
+            workspaceSizeFor(constraints.maxWidth) == WorkspaceSize.compact;
+        return Column(
+          children: [
+            Expanded(child: _content(context, changes.isNotEmpty, compact)),
+            if (changes.isNotEmpty) _pendingBar(context),
+          ],
+        );
+      },
     );
   }
 
@@ -856,35 +901,34 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
     if (mounted && accepted) setState(changes.clear);
   }
 
-  Widget _pendingBar(BuildContext context) => Material(
-    elevation: 3,
-    color: Theme.of(context).colorScheme.surfaceContainerHigh,
+  Widget _pendingBar(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      border: Border(
+        top: BorderSide(color: Theme.of(context).colorScheme.outline),
+      ),
+    ),
     child: SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-        child: Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 4,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Row(
           children: [
             Text(
               'Cambios pendientes (${changes.length}/100)',
-              style: Theme.of(context).textTheme.titleMedium,
+              style: TextStyle(fontSize: 12, color: DbmsColors.warning),
             ),
-            Wrap(
-              spacing: 8,
-              children: [
-                TextButton(
-                  onPressed: busy ? null : discardChanges,
-                  child: const Text('Descartar'),
-                ),
-                FilledButton(
-                  onPressed: busy ? null : review,
-                  child: const Text('Revisar y confirmar'),
-                ),
-              ],
+            const SizedBox(width: 12),
+            DbmsButton(
+              onPressed: busy ? null : discardChanges,
+              child: Text('Descartar'),
+            ),
+            const SizedBox(width: 8),
+            DbmsButton(
+              onPressed: busy ? null : review,
+              primary: true,
+              child: Text('Revisar y confirmar'),
             ),
           ],
         ),
@@ -892,264 +936,586 @@ class _DataTabState extends State<_DataTab> with AutomaticKeepAliveClientMixin {
     ),
   );
 
-  Widget _content(BuildContext context, bool locked) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Text(explanation),
-        if (!hasKey)
-          const Text(
-            'Sin clave primaria, el orden entre páginas puede variar.',
-          ),
-        const Text(
-          'La paginación no mantiene una instantánea: cambios concurrentes pueden desplazar filas.',
-        ),
-        if (locked)
-          const Padding(
-            padding: EdgeInsets.only(top: 4),
-            child: Text(
-              'Los filtros, el orden y el tamaño de página quedan bloqueados mientras haya cambios pendientes.',
-            ),
-          ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            for (final entry in filters.asMap().entries)
-              InputChip(
-                label: Text(filterChipLabel(entry.value)),
-                onDeleted: busy || locked
-                    ? null
-                    : () => removeFilter(entry.key),
-              ),
-            ActionChip(
-              avatar: const Icon(Icons.add, size: 18),
-              label: const Text('Añadir filtro'),
-              onPressed: busy || locked ? null : addFilter,
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            const Text('Filas por página:'),
-            for (final size in pageSizes)
-              ChoiceChip(
-                label: Text('$size'),
-                selected: pageSize == size,
-                onSelected: busy || locked ? null : (_) => changePageSize(size),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        if (busy) const LinearProgressIndicator(),
-        if (error != null)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: SelectableText(error!),
-            ),
-          ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            FilledButton.icon(
-              onPressed: !busy && widget.editable && changes.length < 100
-                  ? () => editRow()
-                  : null,
-              icon: const Icon(Icons.add),
-              label: const Text('Insertar fila'),
-            ),
-            OutlinedButton(
-              onPressed: busy || locked || offset == 0
-                  ? null
-                  : () => load(offset - pageSize),
-              child: const Text('Anterior'),
-            ),
-            OutlinedButton(
-              onPressed: busy || locked || !more
-                  ? null
-                  : () => load(offset + pageSize),
-              child: const Text('Siguiente'),
-            ),
-            PopupMenuButton<String>(
-              tooltip: 'Exportar resultados',
-              enabled: rows.isNotEmpty && !busy,
-              onSelected: (value) =>
-                  value == 'all' ? exportAll() : exportPage(value),
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'save-csv',
-                  child: Text('Guardar página CSV'),
+  Future<void> showRowDetails(List<dynamic> row, int rowIndex) async {
+    setState(() => selectedRow = rowIndex);
+    final update = canLocate(row) ? pendingUpdate(row) : null;
+    final deleting = canLocate(row) && pendingDelete(row);
+    final action = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Fila #${offset + rowIndex + 1}'),
+        scrollable: true,
+        content: SizedBox(
+          width: 480,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (deleting)
+                Text(
+                  'Eliminación pendiente',
+                  style: TextStyle(color: DbmsColors.warning),
                 ),
-                PopupMenuItem(
-                  value: 'save-json',
-                  child: Text('Guardar página JSON'),
-                ),
-                PopupMenuItem(
-                  value: 'share-csv',
-                  child: Text('Compartir página CSV'),
-                ),
-                PopupMenuItem(
-                  value: 'share-json',
-                  child: Text('Compartir página JSON'),
-                ),
-                PopupMenuDivider(),
-                PopupMenuItem(value: 'all', child: Text('Exportar todo…')),
-              ],
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.ios_share),
-                    SizedBox(width: 8),
-                    Text('Exportar página'),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Text(
-            'Página ${offset ~/ pageSize + 1} · ${rows.length} filas',
-          ),
-        ),
-        if (rows.isEmpty && !busy)
-          const Text('La tabla o página no contiene filas.'),
-        if (names.isNotEmpty)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              columns: [
-                if (widget.editable) const DataColumn(label: Text('Acciones')),
-                ...names.map(
-                  (name) => DataColumn(
-                    label: InkWell(
-                      onTap: busy || locked ? null : () => cycleSort(name),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(name),
-                          if (sortColumn == name)
-                            Icon(
-                              sortDirection == 'asc'
-                                  ? Icons.arrow_upward
-                                  : Icons.arrow_downward,
-                              size: 14,
-                            ),
-                        ],
+              for (var i = 0; i < names.length; i++)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        names[i],
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
                       ),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        displayCell(
+                          update != null &&
+                                  (update['values'] as Json).containsKey(
+                                    names[i],
+                                  )
+                              ? (update['values'] as Json)[names[i]]
+                              : i < row.length
+                              ? row[i]
+                              : null,
+                        ),
+                        style: cellStyle(
+                          update != null &&
+                                  (update['values'] as Json).containsKey(
+                                    names[i],
+                                  )
+                              ? (update['values'] as Json)[names[i]]
+                              : i < row.length
+                              ? row[i]
+                              : null,
+                          edited:
+                              update != null &&
+                              (update['values'] as Json).containsKey(names[i]),
+                          deleting: deleting,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          DbmsButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text('Cerrar'),
+          ),
+          if (widget.editable && canLocate(row) && !busy) ...[
+            DbmsButton(
+              onPressed: () => Navigator.pop(context, 'delete'),
+              child: Text(deleting ? 'Deshacer eliminación' : 'Eliminar fila'),
+            ),
+            if (!deleting)
+              DbmsButton(
+                onPressed: () => Navigator.pop(context, 'edit'),
+                primary: true,
+                child: Text('Editar fila'),
+              ),
+          ],
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'edit') await editRow(row: row);
+    if (action == 'delete') toggleDelete(row);
+  }
+
+  Widget _exportMenu() => PopupMenuButton<String>(
+    tooltip: 'Exportar resultados',
+    enabled: rows.isNotEmpty && !busy,
+    onSelected: (value) => value == 'all' ? exportAll() : exportPage(value),
+    itemBuilder: (_) => const [
+      PopupMenuItem(value: 'save-csv', child: Text('Guardar página CSV')),
+      PopupMenuItem(value: 'save-json', child: Text('Guardar página JSON')),
+      PopupMenuItem(value: 'share-csv', child: Text('Compartir página CSV')),
+      PopupMenuItem(value: 'share-json', child: Text('Compartir página JSON')),
+      PopupMenuDivider(),
+      PopupMenuItem(value: 'all', child: Text('Exportar todo…')),
+    ],
+    child: const SizedBox(
+      height: 44,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.ios_share, size: 18),
+            SizedBox(width: 8),
+            Text('Exportar página'),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _content(BuildContext context, bool locked, bool compact) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Container(
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          border: Border(
+            bottom: BorderSide(
+              color: Theme.of(context).colorScheme.outlineVariant,
+            ),
+          ),
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            children: [
+              DbmsButton(
+                onPressed: !busy && widget.editable && changes.length < 100
+                    ? () => editRow()
+                    : null,
+                icon: const Icon(Icons.add, size: 18),
+                child: Text('Insertar fila'),
+              ),
+              const SizedBox(width: 8),
+              DbmsButton(
+                onPressed: busy || locked ? null : addFilter,
+                icon: const Icon(Icons.filter_alt_outlined, size: 18),
+                child: Text('Añadir filtro'),
+              ),
+              const SizedBox(width: 8),
+              _exportMenu(),
+              Tooltip(
+                message:
+                    '$explanation\n'
+                    '${!hasKey ? 'Sin clave primaria, el orden entre páginas puede variar.\n' : ''}'
+                    'La paginación no mantiene una instantánea: cambios concurrentes pueden desplazar filas.',
+                child: const SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Icon(Icons.info_outline, size: 18),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      if (!widget.editable)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Text(
+            explanation,
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      if (filters.isNotEmpty)
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            children: [
+              for (final entry in filters.asMap().entries)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: InputChip(
+                    label: Text(filterChipLabel(entry.value)),
+                    onDeleted: busy || locked
+                        ? null
+                        : () => removeFilter(entry.key),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      if (locked)
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Text(
+            'Los filtros, el orden y el tamaño de página quedan bloqueados mientras haya cambios pendientes.',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      if (busy) const LinearProgressIndicator(minHeight: 2),
+      if (error != null)
+        Container(
+          constraints: const BoxConstraints(maxHeight: 72),
+          padding: const EdgeInsets.all(12),
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              error!,
+              style: TextStyle(color: DbmsColors.error),
+            ),
+          ),
+        ),
+      Expanded(
+        child: names.isEmpty || rows.isEmpty
+            ? Center(
+                child: Text(
+                  busy
+                      ? 'Cargando datos…'
+                      : 'La tabla o página no contiene filas.',
+                ),
+              )
+            : _dataGrid(locked: locked, compact: compact),
+      ),
+      Container(
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          border: Border(
+            top: BorderSide(
+              color: Theme.of(context).colorScheme.outlineVariant,
+            ),
+          ),
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            children: [
+              Text(
+                'Página ${offset ~/ pageSize + 1} · ${rows.length} filas',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 12),
+              DbmsButton(
+                onPressed: busy || locked || offset == 0
+                    ? null
+                    : () => load(offset - pageSize),
+                child: Text('Anterior'),
+              ),
+              const SizedBox(width: 4),
+              DbmsButton(
+                onPressed: busy || locked || !more
+                    ? null
+                    : () => load(offset + pageSize),
+                child: Text('Siguiente'),
+              ),
+              const SizedBox(width: 12),
+              PopupMenuButton<int>(
+                tooltip: 'Filas por página',
+                enabled: !busy && !locked,
+                onSelected: changePageSize,
+                itemBuilder: (_) => [
+                  for (final size in pageSizes)
+                    PopupMenuItem(value: size, child: Text('$size filas')),
+                ],
+                child: SizedBox(
+                  height: 44,
+                  child: Center(
+                    child: Text(
+                      '$pageSize / página',
+                      style: TextStyle(fontSize: 12),
                     ),
                   ),
                 ),
-              ],
-              rows: rows.map((row) {
-                final locatable = canLocate(row);
-                final deleting = locatable && pendingDelete(row);
-                final update = locatable ? pendingUpdate(row) : null;
-                final hasPendingUpdate = update != null;
-                return DataRow(
-                  color: deleting
-                      ? WidgetStateProperty.all(
-                          Theme.of(
-                            context,
-                          ).colorScheme.errorContainer.withValues(alpha: .25),
-                        )
-                      : hasPendingUpdate
-                      ? WidgetStateProperty.all(
-                          Theme.of(
-                            context,
-                          ).colorScheme.primaryContainer.withValues(alpha: .18),
-                        )
-                      : null,
-                  cells: [
-                    if (widget.editable)
-                      DataCell(
-                        !locatable
-                            ? const Tooltip(
-                                message: 'Fila sin clave primaria localizable',
-                                child: Icon(Icons.block, size: 18),
-                              )
-                            : deleting
-                            ? IconButton(
-                                tooltip: 'Deshacer eliminación',
-                                onPressed: busy
-                                    ? null
-                                    : () => toggleDelete(row),
-                                icon: const Icon(Icons.undo),
-                              )
-                            : Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    tooltip: 'Editar fila',
-                                    onPressed: busy
-                                        ? null
-                                        : () => editRow(row: row),
-                                    icon: const Icon(Icons.edit_outlined),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Preparar eliminación',
-                                    onPressed: busy
-                                        ? null
-                                        : () => toggleDelete(row),
-                                    icon: const Icon(Icons.delete_outline),
-                                  ),
-                                ],
-                              ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
+
+  Widget _dataGrid({required bool locked, required bool compact}) {
+    const cellWidth = 180.0;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final headingHeight =
+        (textScaler.scale(13) * 1.4 + textScaler.scale(10) * 1.4 + 12).clamp(
+          44.0,
+          double.infinity,
+        );
+    final showActions = widget.editable && !compact;
+    final actionWidth = showActions ? 96.0 : 0.0;
+    final rowHeight = showActions ? 44.0 : 40.0;
+    Widget cell(Widget child, {double width = cellWidth}) => Container(
+      width: width,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      alignment: Alignment.centerLeft,
+      decoration: BoxDecoration(
+        border: Border(
+          right: BorderSide(
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
+        ),
+      ),
+      child: child,
+    );
+    return Scrollbar(
+      controller: verticalScroll,
+      notificationPredicate: (notification) =>
+          notification.metrics.axis == Axis.vertical,
+      child: LayoutBuilder(
+        builder: (context, constraints) => Scrollbar(
+          controller: horizontalScroll,
+          thumbVisibility: true,
+          notificationPredicate: (notification) =>
+              notification.metrics.axis == Axis.horizontal,
+          child: SingleChildScrollView(
+            key: const ValueKey('table-horizontal-scroll'),
+            controller: horizontalScroll,
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              width: (names.length * cellWidth + actionWidth).clamp(
+                constraints.maxWidth,
+                double.infinity,
+              ),
+              height: constraints.maxHeight,
+              child: Column(
+                children: [
+                  Container(
+                    height: headingHeight,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainer,
+                      border: Border(
+                        bottom: BorderSide(
+                          color: Theme.of(context).colorScheme.outline,
+                        ),
                       ),
-                    ...List.generate(names.length, (index) {
-                      final columnName = names[index];
-                      final columnMeta = widget.columns.firstWhere(
-                        (column) => column['name'] == columnName,
-                        orElse: () => <String, dynamic>{'name': columnName},
-                      );
-                      final edited =
-                          hasPendingUpdate &&
-                          (update['values'] as Json).containsKey(columnName);
-                      final original = index < row.length ? row[index] : null;
-                      final value = edited
-                          ? (update['values'] as Json)[columnName]
-                          : original;
-                      return DataCell(
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 260),
-                          child: InkWell(
-                            onTap: () => openCellSheet(
-                              row,
-                              columnMeta,
-                              value,
-                              deleting: deleting,
+                    ),
+                    child: Row(
+                      children: [
+                        if (showActions)
+                          cell(
+                            Text(
+                              'Acciones',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
                             ),
-                            child: Text(
-                              displayCell(value),
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: cellStyle(
-                                value,
-                                edited: edited,
-                                deleting: deleting,
+                            width: actionWidth,
+                          ),
+                        for (final name in names)
+                          SizedBox(
+                            width: cellWidth,
+                            height: headingHeight,
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: busy || locked
+                                    ? null
+                                    : () => cycleSort(name),
+                                child: cell(
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                                color: Theme.of(
+                                                  context,
+                                                ).colorScheme.onSurface,
+                                              ),
+                                            ),
+                                            Text(
+                                              '${widget.columns.firstWhere((column) => column['name'] == name, orElse: () => const {})['data_type'] ?? ''}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                color: Theme.of(
+                                                  context,
+                                                ).colorScheme.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      if (sortColumn == name)
+                                        Icon(
+                                          sortDirection == 'asc'
+                                              ? Icons.arrow_upward
+                                              : Icons.arrow_downward,
+                                          size: 14,
+                                          color: DbmsColors.accent,
+                                        ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      );
-                    }),
-                  ],
-                );
-              }).toList(),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      key: const ValueKey('table-rows'),
+                      controller: verticalScroll,
+                      itemCount: rows.length,
+                      itemExtent: rowHeight,
+                      padding: const EdgeInsets.only(bottom: 12),
+                      itemBuilder: (context, rowIndex) {
+                        final row = rows[rowIndex];
+                        final locatable = canLocate(row);
+                        final deleting = locatable && pendingDelete(row);
+                        final update = locatable ? pendingUpdate(row) : null;
+                        final selected = selectedRow == rowIndex;
+                        return Semantics(
+                          selected: selected,
+                          label: 'Fila #${offset + rowIndex + 1}',
+                          child: Material(
+                            color: deleting
+                                ? DbmsColors.error.withValues(alpha: .08)
+                                : selected || update != null
+                                ? DbmsColors.accent.withValues(alpha: .12)
+                                : Theme.of(context).scaffoldBackgroundColor,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  bottom: BorderSide(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.outlineVariant,
+                                  ),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  if (showActions)
+                                    SizedBox(
+                                      width: actionWidth,
+                                      child: !locatable
+                                          ? const Tooltip(
+                                              message:
+                                                  'Fila sin clave primaria localizable',
+                                              child: Icon(
+                                                Icons.block,
+                                                size: 18,
+                                              ),
+                                            )
+                                          : Row(
+                                              children: [
+                                                if (!deleting)
+                                                  IconButton(
+                                                    tooltip: 'Editar fila',
+                                                    constraints:
+                                                        const BoxConstraints.tightFor(
+                                                          width: 44,
+                                                          height: 44,
+                                                        ),
+                                                    iconSize: 18,
+                                                    onPressed: busy
+                                                        ? null
+                                                        : () =>
+                                                              editRow(row: row),
+                                                    icon: const Icon(
+                                                      Icons.edit_outlined,
+                                                    ),
+                                                  ),
+                                                IconButton(
+                                                  tooltip: deleting
+                                                      ? 'Deshacer eliminación'
+                                                      : 'Preparar eliminación',
+                                                  constraints:
+                                                      const BoxConstraints.tightFor(
+                                                        width: 44,
+                                                        height: 44,
+                                                      ),
+                                                  iconSize: 18,
+                                                  onPressed: busy
+                                                      ? null
+                                                      : () => toggleDelete(row),
+                                                  icon: Icon(
+                                                    deleting
+                                                        ? Icons.undo
+                                                        : Icons.delete_outline,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                    ),
+                                  for (
+                                    var index = 0;
+                                    index < names.length;
+                                    index++
+                                  )
+                                    Builder(
+                                      builder: (context) {
+                                        final name = names[index];
+                                        final meta = widget.columns.firstWhere(
+                                          (column) => column['name'] == name,
+                                          orElse: () => {'name': name},
+                                        );
+                                        final edited =
+                                            update != null &&
+                                            (update['values'] as Json)
+                                                .containsKey(name);
+                                        final value = edited
+                                            ? (update['values'] as Json)[name]
+                                            : index < row.length
+                                            ? row[index]
+                                            : null;
+                                        return InkWell(
+                                          onTap: () {
+                                            setState(
+                                              () => selectedRow = rowIndex,
+                                            );
+                                            if (compact) {
+                                              showRowDetails(row, rowIndex);
+                                            } else {
+                                              openCellSheet(
+                                                row,
+                                                meta,
+                                                value,
+                                                deleting: deleting,
+                                              );
+                                            }
+                                          },
+                                          child: cell(
+                                            Text(
+                                              displayCell(value),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: cellStyle(
+                                                value,
+                                                edited: edited,
+                                                deleting: deleting,
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-      ],
+        ),
+      ),
     );
   }
 }
@@ -1223,11 +1589,12 @@ class _FilterEditorState extends State<_FilterEditor> {
       ),
     ),
     actions: [
-      TextButton(
+      DbmsButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancelar'),
       ),
-      FilledButton(
+      DbmsButton(
+        primary: true,
         onPressed: () => Navigator.pop(
           context,
           ColumnFilter(
@@ -1300,11 +1667,12 @@ class _CellEditorState extends State<_CellEditor> {
       ),
     ),
     actions: [
-      TextButton(
+      DbmsButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancelar'),
       ),
-      FilledButton(
+      DbmsButton(
+        primary: true,
         onPressed: () =>
             Navigator.pop(context, (isNull: isNull, text: controller.text)),
         child: const Text('Guardar'),
@@ -1314,7 +1682,13 @@ class _CellEditorState extends State<_CellEditor> {
 }
 
 class _RowEditor extends StatefulWidget {
-  const _RowEditor({required this.columns, required this.names, this.row});
+  const _RowEditor({
+    required this.columns,
+    required this.names,
+    this.row,
+    this.pendingValues = const {},
+  });
+  final Json pendingValues;
   final List<Json> columns;
   final List<String> names;
   final List<dynamic>? row;
@@ -1335,7 +1709,9 @@ class _RowEditorState extends State<_RowEditor> {
     for (final column in widget.columns) {
       final name = column['name'] as String;
       final index = widget.names.indexOf(name);
-      final value = !inserting && index >= 0 && index < widget.row!.length
+      final value = widget.pendingValues.containsKey(name)
+          ? widget.pendingValues[name]
+          : !inserting && index >= 0 && index < widget.row!.length
           ? widget.row![index]
           : null;
       controllers[name] = TextEditingController(
@@ -1394,6 +1770,14 @@ class _RowEditorState extends State<_RowEditor> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    insetPadding: EdgeInsets.symmetric(
+      horizontal:
+          workspaceSizeFor(MediaQuery.sizeOf(context).width) ==
+              WorkspaceSize.compact
+          ? 12
+          : 40,
+      vertical: 16,
+    ),
     title: Text(inserting ? 'Preparar inserción' : 'Preparar actualización'),
     scrollable: true,
     content: SizedBox(
@@ -1491,11 +1875,15 @@ class _RowEditorState extends State<_RowEditor> {
       ),
     ),
     actions: [
-      TextButton(
+      DbmsButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancelar'),
       ),
-      FilledButton(onPressed: save, child: const Text('Añadir a pendientes')),
+      DbmsButton(
+        primary: true,
+        onPressed: save,
+        child: const Text('Añadir a pendientes'),
+      ),
     ],
   );
 }

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../../core/database_gateway.dart';
 import '../../../core/workspace.dart';
 import '../../../core/widgets.dart';
+import '../../../core/ui.dart';
 import 'table_ddl.dart';
 
 /// Pestaña «Estructura»: columnas ya cargadas por la página contenedora, más
@@ -389,8 +390,12 @@ class TableStructureTabState extends State<TableStructureTab>
       children: [
         Row(
           children: [
-            Text('Columnas', style: Theme.of(context).textTheme.titleLarge),
-            const Spacer(),
+            Expanded(
+              child: Text(
+                'Columnas',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
             if (canEditStructure)
               IconButton(
                 tooltip: 'Añadir columna',
@@ -401,7 +406,7 @@ class TableStructureTabState extends State<TableStructureTab>
         ),
         const SizedBox(height: 8),
         ...widget.columns.map(
-          (column) => Card(
+          (column) => _StructureSurface(
             child: ListTile(
               title: Row(
                 children: [
@@ -469,8 +474,12 @@ class TableStructureTabState extends State<TableStructureTab>
         const SizedBox(height: 16),
         Row(
           children: [
-            Text('Índices', style: Theme.of(context).textTheme.titleLarge),
-            const Spacer(),
+            Expanded(
+              child: Text(
+                'Índices',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
             if (canEditStructure)
               IconButton(
                 tooltip: 'Añadir índice',
@@ -486,7 +495,7 @@ class TableStructureTabState extends State<TableStructureTab>
         ),
         if (busy) const LinearProgressIndicator(),
         if (error != null)
-          Card(
+          _StructureSurface(
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Column(
@@ -507,7 +516,7 @@ class TableStructureTabState extends State<TableStructureTab>
             child: Text('Sin índices visibles.'),
           ),
         ...indexes.map(
-          (index) => Card(
+          (index) => _StructureSurface(
             child: ListTile(
               title: Text('${index['name']}'),
               subtitle: Text(
@@ -529,11 +538,12 @@ class TableStructureTabState extends State<TableStructureTab>
         const SizedBox(height: 16),
         Row(
           children: [
-            Text(
-              'Claves foráneas',
-              style: Theme.of(context).textTheme.titleLarge,
+            Expanded(
+              child: Text(
+                'Claves foráneas',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
             ),
-            const Spacer(),
             if (canEditStructure)
               IconButton(
                 tooltip: 'Añadir clave foránea',
@@ -553,7 +563,7 @@ class TableStructureTabState extends State<TableStructureTab>
             key['ref_schema'],
             key['ref_table'],
           ].where((value) => '${value ?? ''}'.isNotEmpty).join('.');
-          return Card(
+          return _StructureSurface(
             child: ListTile(
               title: Text('${key['name']}'),
               subtitle: Text('${key['column']} → $target.${key['ref_column']}'),
@@ -574,7 +584,7 @@ class TableStructureTabState extends State<TableStructureTab>
           Text('Tabla', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 8),
           if (pendingDialect)
-            const Card(
+            const _StructureSurface(
               child: Padding(
                 padding: EdgeInsets.all(12),
                 child: Text(
@@ -583,25 +593,22 @@ class TableStructureTabState extends State<TableStructureTab>
               ),
             )
           else
-            Card(
+            _StructureSurface(
               child: Padding(
                 padding: const EdgeInsets.all(12),
                 child: Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    OutlinedButton.icon(
+                    DbmsButton(
                       onPressed: busy ? null : renameTable,
                       icon: const Icon(Icons.drive_file_rename_outline),
-                      label: const Text('Renombrar tabla'),
+                      child: const Text('Renombrar tabla'),
                     ),
-                    OutlinedButton.icon(
+                    DbmsButton(
                       onPressed: busy ? null : deleteTable,
                       icon: const Icon(Icons.delete_forever_outlined),
-                      label: const Text('Eliminar tabla'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Theme.of(context).colorScheme.error,
-                      ),
+                      child: const Text('Eliminar tabla'),
                     ),
                   ],
                 ),
@@ -635,11 +642,12 @@ Future<String?> _promptText(
         decoration: InputDecoration(labelText: label),
       ),
       actions: [
-        TextButton(
+        DbmsButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancelar'),
         ),
-        FilledButton(
+        DbmsButton(
+          primary: true,
           onPressed: () => Navigator.pop(context, controller.text.trim()),
           child: const Text('Guardar'),
         ),
@@ -682,11 +690,12 @@ Future<bool> _confirmDropTable(BuildContext context, String fullName) async {
           ],
         ),
         actions: [
-          TextButton(
+          DbmsButton(
             onPressed: () => Navigator.pop(context, false),
             child: const Text('Cancelar'),
           ),
-          FilledButton(
+          DbmsButton(
+            primary: true,
             onPressed: controller.text == fullName
                 ? () => Navigator.pop(context, true)
                 : null,
@@ -925,11 +934,12 @@ class _ColumnFormDialogState extends State<_ColumnFormDialog> {
       ),
     ),
     actions: [
-      TextButton(
+      DbmsButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancelar'),
       ),
-      FilledButton(
+      DbmsButton(
+        primary: true,
         onPressed: errors.isEmpty ? () => Navigator.pop(context, draft) : null,
         child: const Text('Añadir'),
       ),
@@ -1001,11 +1011,12 @@ class _IndexFormDialogState extends State<_IndexFormDialog> {
       ),
     ),
     actions: [
-      TextButton(
+      DbmsButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancelar'),
       ),
-      FilledButton(
+      DbmsButton(
+        primary: true,
         onPressed: draft.name.trim().isEmpty || draft.columns.isEmpty
             ? null
             : () => Navigator.pop(context, draft),
@@ -1234,14 +1245,31 @@ class _ForeignKeyFormDialogState extends State<_ForeignKeyFormDialog> {
       ),
     ),
     actions: [
-      TextButton(
+      DbmsButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancelar'),
       ),
-      FilledButton(
+      DbmsButton(
+        primary: true,
         onPressed: valid ? () => Navigator.pop(context, draft) : null,
         child: const Text('Añadir'),
       ),
     ],
+  );
+}
+
+/// Filas unidas por divisores; la estructura ocupa un solo panel técnico.
+class _StructureSurface extends StatelessWidget {
+  const _StructureSurface({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.surface,
+      border: Border(
+        bottom: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+      ),
+    ),
+    child: child,
   );
 }
