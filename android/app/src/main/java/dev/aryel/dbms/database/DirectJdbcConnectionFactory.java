@@ -1,5 +1,6 @@
 /* Adaptado para DBMS Flutter el 24-09-2026 a partir de Mobile DB Manager.
- * Cambios: puente Flutter, mensajes en español y ajustes de seguridad/compatibilidad.
+ * Cambios: puente Flutter, mensajes en español, ajustes de seguridad/compatibilidad y solo
+ * lectura impuesta también por el servidor.
  * Procedencia y licencia Apache-2.0: véanse NOTICE y LICENSE en la raíz.
  */
 package dev.aryel.dbms.database;
@@ -93,6 +94,7 @@ final class DirectJdbcConnectionFactory {
         } else {
             properties.setProperty("connectTimeout", String.valueOf(connectTimeoutSecs));
         }
+        applyReadOnlyProperties(properties, type);
         applySecurityProperties(
                 properties,
                 type,
@@ -120,6 +122,18 @@ final class DirectJdbcConnectionFactory {
             if (error instanceof Exception) throw (Exception) error;
             throw (Error) error;
         }
+    }
+
+    /**
+     * Con {@code setReadOnly(true)}, el servidor también impone la lectura: pgJDBC
+     * fija la sesión como READ ONLY aunque haya autocommit, y MariaDB Connector/J
+     * ejecuta SET SESSION TRANSACTION READ ONLY. Complementa al clasificador léxico,
+     * que no detecta funciones con efectos dentro de un SELECT (por ejemplo, nextval).
+     * jTDS (SQL Server) no ofrece un modo equivalente.
+     */
+    static void applyReadOnlyProperties(Properties properties, String type) {
+        if (type.equals("postgres")) properties.setProperty("readOnlyMode", "always");
+        if (type.equals("mysql")) properties.setProperty("assureReadOnly", "true");
     }
 
     static void applySecurityProperties(Properties properties, String type, boolean ssl, String sslMode) {

@@ -18,7 +18,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 
-/** Mantiene un grupo pequeño de conexiones JDBC de solo lectura para explorar metadatos. */
+/** Mantiene un grupo pequeño de conexiones JDBC de solo lectura para metadatos y consultas de lectura. */
 final class DirectJdbcConnectionPool {
     private static final int MAX_IDLE_PER_TARGET = 2;
     private static final long IDLE_TIMEOUT_NANOS = 60_000_000_000L;
@@ -186,7 +186,8 @@ final class DirectJdbcConnectionPool {
                 connection.rollback();
                 connection.setAutoCommit(true);
             }
-            connection.setReadOnly(false);
+            // El grupo solo sirve lecturas (metadatos y consultas de solo lectura): se
+            // conserva el modo de solo lectura para no repetir un SET SESSION en cada préstamo.
             connection.clearWarnings();
         } catch (Throwable error) {
             closeQuietly(connection);

@@ -286,7 +286,7 @@ public class DatabaseBridgeTest {
     }
 
     @Test
-    public void jdbcPoolReusesAndResetsReadOnlyConnections() throws Exception {
+    public void jdbcPoolReusesConnectionsAndKeepsThemReadOnly() throws Exception {
         AtomicInteger opens = new AtomicInteger();
         AtomicInteger physicalCloses = new AtomicInteger();
         AtomicBoolean readOnly = new AtomicBoolean();
@@ -310,7 +310,8 @@ public class DatabaseBridgeTest {
         Connection first = pool.borrowForTesting("connection-1:dbx");
         first.setReadOnly(true);
         first.close();
-        assertFalse(readOnly.get());
+        // El grupo solo sirve lecturas: no repite SET SESSION ... READ WRITE al devolverla.
+        assertTrue(readOnly.get());
 
         Connection second = pool.borrowForTesting("connection-1:dbx");
         second.close();

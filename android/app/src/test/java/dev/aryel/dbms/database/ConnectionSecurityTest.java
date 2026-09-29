@@ -78,4 +78,17 @@ public class ConnectionSecurityTest {
         assertTrue(error.getMessage().contains("ya tiene una huella fijada"));
         assertThrows(IllegalArgumentException.class, () -> DirectSshProfileStore.validatePin("", ""));
     }
+
+    @Test
+    public void readOnlyIsAlsoEnforcedByTheServerWhereTheDriverAllowsIt() {
+        java.util.Properties postgres = new java.util.Properties();
+        DirectJdbcConnectionFactory.applyReadOnlyProperties(postgres, "postgres");
+        org.junit.Assert.assertEquals("always", postgres.getProperty("readOnlyMode"));
+        java.util.Properties mysql = new java.util.Properties();
+        DirectJdbcConnectionFactory.applyReadOnlyProperties(mysql, "mysql");
+        org.junit.Assert.assertEquals("true", mysql.getProperty("assureReadOnly"));
+        java.util.Properties sqlServer = new java.util.Properties();
+        DirectJdbcConnectionFactory.applyReadOnlyProperties(sqlServer, "sqlserver");
+        org.junit.Assert.assertTrue(sqlServer.isEmpty());
+    }
 }
