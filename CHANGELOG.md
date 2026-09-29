@@ -2,6 +2,36 @@
 
 Versiones de DBMS según [versionado semántico](https://semver.org/lang/es/). Se genera con `scripts/version.py crear` a partir de los commits; el número entre paréntesis es el `versionCode` de Android.
 
+## [0.5.0] - 2026-09-29 (6)
+
+### Novedades
+
+- opción «Proteger pantalla» en Ajustes (S10) (`724979b`)
+
+### Correcciones
+
+- cancelar y terminar sesiones en PostgreSQL y explicar permisos (`c1d5d89`)
+- paginar la consola más allá de 500 filas (`d7cd7b5`)
+- validar conexiones ociosas del grupo antes de prestarlas (`047e55d`)
+- validar el grupo con el validador de cada motor (`71c977b`)
+- no recortar escrituras en SQL Server y tratar SELECT INTO como escritura (`774926a`)
+- explicar en español los errores de restricciones y permisos de SQL Server (`755f797`)
+- no exportar componentes push sin configuración (S4, S5) (`4700876`)
+- vincular cada registro de la bóveda a su nombre con AAD (S11) (`31cb1c4`)
+- confirmar la huella SSH en el primer uso (S6) (`8415caf`)
+- imponer también en el servidor la solo lectura (S14) (`1ba859d`)
+
+### Documentación
+
+- registrar diagnósticos, paginación, SQL Server y seguridad comprobados (`5ae625f`)
+
+### Pruebas
+
+- diagnósticos y paginación reales con usuarios con y sin permisos (`6df8b97`)
+- SQL Server 2022 real en las pruebas del teléfono (`cb70460`)
+- salto SSH real y protección de pantalla en el teléfono (`4d73bf4`)
+- comprobar la solo lectura del servidor y la precarga de SQL Server (`3a92795`)
+
 ## [0.4.0] - 2026-09-29 (5)
 
 ### Novedades
