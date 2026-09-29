@@ -53,22 +53,27 @@ final class DirectErrors {
             java.sql.SQLException sql = (java.sql.SQLException) cause;
             String state = sql.getSQLState() == null ? "" : sql.getSQLState();
             int code = sql.getErrorCode();
-            if ("23502".equals(state) || code == 1048 || code == 1364) {
+            // SQL Server usa 547 tanto para claves foráneas como para CHECK.
+            boolean sqlServerCheck = code == 547 && String.valueOf(sql.getMessage()).contains("CHECK");
+            if ("23502".equals(state) || code == 1048 || code == 1364 || code == 515) {
                 return "Falta un valor obligatorio: la columna no admite NULL y no tiene valor predeterminado.";
             }
-            if ("23505".equals(state) || code == 1062) {
+            if ("23505".equals(state) || code == 1062 || code == 2627 || code == 2601) {
                 return "Ya existe una fila con ese valor en la clave primaria o en una columna única.";
             }
-            if ("23503".equals(state) || code == 1451 || code == 1452) {
+            if ("23503".equals(state) || code == 1451 || code == 1452 || (code == 547 && !sqlServerCheck)) {
                 return "La operación rompe una clave foránea: el valor referenciado no existe o hay filas que dependen de esta.";
             }
-            if ("23514".equals(state) || code == 3819) {
+            if ("23514".equals(state) || code == 3819 || sqlServerCheck) {
                 return "Un valor no cumple una restricción CHECK de la tabla.";
             }
             // 42501 en PostgreSQL; en MySQL/MariaDB: tabla, columna, privilegio global,
-            // base de datos y KILL de una sesión ajena.
+            // base de datos y KILL de una sesión ajena; en SQL Server: objeto, columna,
+            // CREATE, VIEW SERVER STATE y KILL.
             if ("42501".equals(state) || code == 1142 || code == 1143 || code == 1227
-                    || code == 1044 || code == 1095) {
+                    || code == 1044 || code == 1095
+                    || code == 229 || code == 230 || code == 262 || code == 297 || code == 300
+                    || code == 6102) {
                 return "Tu usuario no tiene permiso para esta operación en el servidor.";
             }
         }

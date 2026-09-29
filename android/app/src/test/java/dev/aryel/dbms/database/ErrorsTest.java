@@ -70,4 +70,18 @@ public class ErrorsTest {
         assertEquals("SELECT 'SET STATEMENT x FOR y'", DirectJdbcDiagnostics.withoutStatementOptions(
                 "SELECT 'SET STATEMENT x FOR y'"));
     }
+
+    @Test
+    public void sqlServerErrorNumbersAreExplained() {
+        assertTrue(DirectErrors.constraintHint(new SQLException(
+                "Cannot insert the value NULL into column 'producto'", "23000", 515)).startsWith("Falta un valor"));
+        assertTrue(DirectErrors.constraintHint(new SQLException(
+                "Violation of PRIMARY KEY constraint", "23000", 2627)).startsWith("Ya existe"));
+        assertTrue(DirectErrors.constraintHint(new SQLException(
+                "The INSERT statement conflicted with the FOREIGN KEY constraint", "23000", 547)).contains("clave foránea"));
+        assertTrue(DirectErrors.constraintHint(new SQLException(
+                "The INSERT statement conflicted with the CHECK constraint", "23000", 547)).contains("CHECK"));
+        assertTrue(DirectErrors.constraintHint(new SQLException(
+                "User does not have permission to use the KILL statement.", "S0001", 6102)).startsWith("Tu usuario no tiene permiso"));
+    }
 }
