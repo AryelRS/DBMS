@@ -13,6 +13,7 @@ import 'package:dbms/app.dart';
 import 'package:dbms/core/database_gateway.dart';
 import 'package:dbms/core/ui.dart';
 import 'package:dbms/features/browse/database_explorer.dart';
+import 'package:dbms/features/browse/relational/diagnostics_page.dart';
 import 'package:dbms/features/browse/relational/table_ddl.dart';
 import 'package:dbms/features/browse/relational/table_sql.dart';
 import 'package:dbms/features/query/completion_bar.dart';
@@ -44,6 +45,7 @@ Json _connection(
   String motor, {
   bool readOnly = false,
   bool production = false,
+  bool limited = false,
   String? name,
 }) {
   final target = jsonMap(_config[motor]);
@@ -53,8 +55,9 @@ Json _connection(
     'host': target['host'],
     'port': target['puerto'],
     'database': target['base'],
-    'username': target['usuario'],
-    'password': target['contrasena'],
+    // dbms_lectura solo lee y no tiene permisos para ver ni terminar sesiones ajenas.
+    'username': limited ? target['usuario_limitado'] : target['usuario'],
+    'password': limited ? target['contrasena_limitada'] : target['contrasena'],
     'ssl': false,
     'sslMode': 'disable',
     'connectionMode': 'direct',
@@ -122,6 +125,33 @@ Future<Json> _script(
 );
 
 int _count(Json result) => int.parse('${(result['rows'] as List)[0][0]}');
+
+/// Consulta de `count` filas numeradas desde 1, sin tablas. MySQL limita la
+/// recursión de CTE a 1000 niveles: se combinan dígitos.
+String _series(String motor, int count) {
+  if (motor == 'pg') return 'SELECT n FROM generate_series(1, $count) AS n';
+  const digit =
+      '(SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 '
+      'UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 '
+      'UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)';
+  return 'SELECT n FROM (SELECT a.d * 10000 + b.d * 1000 + c.d * 100 + e.d * 10 + f.d + 1 AS n '
+      'FROM $digit a, $digit b, $digit c, $digit e, $digit f) s '
+      'WHERE n <= $count ORDER BY n';
+}
+
+/// Sondea [probe] hasta obtener un valor; las respuestas nativas no avisan.
+Future<T> _until<T extends Object>(
+  Future<T?> Function() probe,
+  String label,
+) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 20));
+  while (DateTime.now().isBefore(deadline)) {
+    final value = await probe();
+    if (value != null) return value;
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
+  fail('No apareció: $label');
+}
 
 Future<void> _settle(WidgetTester tester) async {
   await tester.pumpAndSettle(
@@ -1221,6 +1251,364 @@ void main() {
       timeout: const Timeout(Duration(minutes: 4)),
     );
   }
+
+  for (final motor in _engines.keys) {
+    testWidgets(
+      '$motor: paginación de la consola más allá de 500 filas',
+      (tester) async {
+        if (_config[motor] == null) {
+          return markTestSkipped('Sin bases de prueba');
+        }
+        final gateway = NativeDatabaseGateway();
+        final id = await _save(gateway, _connection(motor));
+        Future<Json> page(String sql, int offset) async => jsonMap(
+          await gateway.call('query', {
+            'connectionId': id,
+            'database': 'dbms_datos',
+            'schema': '',
+            'sql': sql,
+            'readOnly': true,
+            'offset': offset,
+            'pageSize': 50,
+            'executionId': _id(),
+          }),
+        );
+        List<Object?> firstAndLast(Json result) {
+          final rows = result['rows'] as List;
+          return ['${rows.first[0]}', '${rows.last[0]}', rows.length];
+        }
+
+        try {
+          final series = _series(motor, 2503);
+          final first = await page(series, 0);
+          expect(firstAndLast(first), ['1', '50', 50]);
+          expect(first['has_more'], isTrue);
+          // Antes del arreglo, el motor limitaba el desplazamiento a 500.
+          final eleventh = await page(series, 550);
+          expect(firstAndLast(eleventh), ['551', '600', 50]);
+          expect(eleventh['has_more'], isTrue);
+          final last = await page(series, 2500);
+          expect(firstAndLast(last), ['2501', '2503', 3]);
+          expect(last['has_more'], isFalse);
+          expect(last['limit_reached'], isFalse);
+          final limit = await page(_series(motor, 12000), 9950);
+          expect(firstAndLast(limit), ['9951', '10000', 50]);
+          expect(limit['has_more'], isFalse);
+          expect(limit['limit_reached'], isTrue);
+          _log(
+            'PAGINACIÓN | $motor | 551–600, 2501–2503 y límite en 10000 comprobados',
+          );
+        } finally {
+          await gateway.call('deleteConnection', {'id': id});
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    testWidgets(
+      '$motor: sesiones y bloqueos reales, cancelar y terminar',
+      (tester) async {
+        if (_config[motor] == null) {
+          return markTestSkipped('Sin bases de prueba');
+        }
+        final gateway = NativeDatabaseGateway();
+        final id = await _save(
+          gateway,
+          _connection(motor, name: 'Diagnóstico $motor'),
+        );
+        final readOnlyId = await _save(
+          gateway,
+          _connection(
+            motor,
+            readOnly: true,
+            name: 'Diagnóstico $motor lectura',
+          ),
+        );
+        final limitedId = await _save(
+          gateway,
+          _connection(
+            motor,
+            limited: true,
+            name: 'Diagnóstico $motor limitado',
+          ),
+        );
+        final table = _table(motor, 'diag_bloqueo');
+        final sleepWord = motor == 'pg' ? 'pg_sleep' : 'SLEEP';
+        final sleep = motor == 'pg'
+            ? 'SELECT pg_sleep(20)'
+            : 'SELECT SLEEP(20)';
+        Future<List<Json>> diag(String connection, String action) async =>
+            jsonList(
+              await gateway.call('diagnostics', {
+                'connectionId': connection,
+                'database': 'dbms_datos',
+                'action': action,
+              }),
+            );
+        Future<Json> interrupt(
+          String connection,
+          String action,
+          String sessionId,
+        ) async => jsonMap(
+          await gateway.call('diagnostics', {
+            'connectionId': connection,
+            'database': 'dbms_datos',
+            'action': action,
+            'sessionId': sessionId,
+            'confirmedAction': true,
+            'productionConfirmation': '',
+          }),
+        );
+        Future<String> rejection(Future<Object?> call) async {
+          try {
+            await call;
+          } on DatabaseException catch (error) {
+            return error.message;
+          }
+          fail('Se esperaba un rechazo');
+        }
+
+        Future<Object?> settle(Future<Object?> call) =>
+            call.then<Object?>((value) => value, onError: (Object e) => e);
+
+        try {
+          await _script(gateway, id, [
+            'DROP TABLE IF EXISTS $table',
+            'CREATE TABLE $table (id int PRIMARY KEY, n int)',
+            'INSERT INTO $table VALUES (1, 0)',
+          ]);
+
+          // 1. Cancelar la consulta en curso de otra sesión.
+          final watch = Stopwatch()..start();
+          final sleeping = settle(
+            gateway.call('query', {
+              'connectionId': id,
+              'database': 'dbms_datos',
+              'schema': '',
+              'sql': sleep,
+              'readOnly': true,
+              'offset': 0,
+              'pageSize': 10,
+              'executionId': _id(),
+            }),
+          );
+          final session = await _until(
+            () async => (await diag(id, 'sessions'))
+                .where(
+                  (item) =>
+                      isActiveDatabaseSession(item) &&
+                      '${item['query']}'.contains(sleepWord),
+                )
+                .firstOrNull,
+            'sesión con $sleepWord',
+          );
+          _log('SESIÓN | $motor | ${jsonEncode(session)}');
+          expect(isActiveDatabaseSession(session), isTrue);
+          final cancelled = await interrupt(
+            id,
+            'cancel',
+            '${session['sessionId']}',
+          );
+          expect(cancelled['ok'], isTrue);
+          final sleepOutcome = await sleeping.timeout(
+            const Duration(seconds: 15),
+          );
+          watch.stop();
+          // PostgreSQL aborta la sentencia; MySQL interrumpe SLEEP, que devuelve 1.
+          _log(
+            'CANCELADA | $motor | ${watch.elapsedMilliseconds} ms | $sleepOutcome',
+          );
+          expect(watch.elapsed, lessThan(const Duration(seconds: 18)));
+
+          // 2. Una transacción retiene la fila y otra espera por ella.
+          final holder = settle(
+            _script(gateway, id, [
+              'UPDATE $table SET n = 1 WHERE id = 1',
+              sleep,
+            ], transaction: true),
+          );
+          await _until(
+            () async => (await diag(id, 'sessions'))
+                .where(
+                  (item) =>
+                      isActiveDatabaseSession(item) &&
+                      '${item['query']}'.contains(sleepWord),
+                )
+                .firstOrNull,
+            'transacción retenedora',
+          );
+          final waiter = settle(
+            _script(gateway, id, ['UPDATE $table SET n = 2 WHERE id = 1']),
+          );
+          final lock = await _until(
+            () async => (await diag(id, 'locks')).firstOrNull,
+            'bloqueo',
+          );
+          _log('BLOQUEO | $motor | ${jsonEncode(lock)}');
+          expect('${lock['waitingSessionId']}', isNotEmpty);
+          expect(
+            '${lock['blockingSessionId']}',
+            isNot('${lock['waitingSessionId']}'),
+          );
+          final blocking = '${lock['blockingSessionId']}';
+
+          // 3. Sin permisos y en solo lectura, nada se interrumpe.
+          if (motor != 'pg') {
+            final hidden = await rejection(diag(limitedId, 'locks'));
+            _log('SIN PERMISO bloqueos | $motor | $hidden');
+            expect(hidden, contains('no puede ver los bloqueos'));
+          }
+          final foreign = await rejection(
+            interrupt(limitedId, 'terminate', blocking),
+          );
+          _log('SIN PERMISO terminar | $motor | $foreign');
+          expect(foreign, contains('permiso'));
+          final readOnly = await rejection(
+            interrupt(readOnlyId, 'terminate', blocking),
+          );
+          expect(readOnly, contains('solo lectura'));
+
+          // 4. Terminar la sesión que bloquea libera a la que esperaba.
+          final terminated = await interrupt(id, 'terminate', blocking);
+          expect(terminated['ok'], isTrue);
+          final holderOutcome = await holder.timeout(
+            const Duration(seconds: 15),
+          );
+          final waiterOutcome = await waiter.timeout(
+            const Duration(seconds: 15),
+          );
+          _log(
+            'TERMINADA | $motor | retenedora: $holderOutcome | en espera: $waiterOutcome',
+          );
+          expect(waiterOutcome, isA<Map>());
+          expect((waiterOutcome as Map)['failedIndex'], -1);
+          final value = await _query(
+            gateway,
+            id,
+            'SELECT n FROM $table WHERE id = 1',
+          );
+          expect('${(value['rows'] as List)[0][0]}', '2');
+
+          // 5. Una conexión ociosa del grupo terminada por el servidor no rompe
+          // la consulta siguiente: el grupo la valida antes de prestarla.
+          final pidSql = motor == 'pg'
+              ? 'SELECT pg_backend_pid()'
+              : 'SELECT CONNECTION_ID()';
+          final pooled =
+              '${((await _query(gateway, id, pidSql))['rows'] as List)[0][0]}';
+          await interrupt(id, 'terminate', pooled);
+          await Future<void>.delayed(const Duration(milliseconds: 1500));
+          final fresh =
+              '${((await _query(gateway, id, pidSql))['rows'] as List)[0][0]}';
+          _log('GRUPO | $motor | terminada $pooled, nueva $fresh');
+          expect(fresh, isNot(pooled));
+        } finally {
+          await _script(gateway, id, ['DROP TABLE IF EXISTS $table']);
+          for (final connection in [id, readOnlyId, limitedId]) {
+            await gateway.call('deleteConnection', {'id': connection});
+          }
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
+  testWidgets(
+    'UI pg: diagnósticos cancelan una consulta y la consola pagina',
+    (tester) async {
+      if (_config['pg'] == null) {
+        return markTestSkipped('Sin bases de prueba');
+      }
+      final gateway = NativeDatabaseGateway();
+      final id = await _save(
+        gateway,
+        _connection('pg', name: 'Diagnóstico UI pg'),
+      );
+      try {
+        final sleeping = gateway
+            .call('query', {
+              'connectionId': id,
+              'database': 'dbms_datos',
+              'schema': '',
+              'sql': 'SELECT pg_sleep(40) AS espera_ui',
+              'readOnly': true,
+              'offset': 0,
+              'pageSize': 10,
+              'executionId': _id(),
+            })
+            .then<Object?>((value) => value, onError: (Object e) => e);
+        await tester.pumpWidget(DbmsApp(gateway: gateway));
+        await _settle(tester);
+        await _explore(tester, 'Diagnóstico UI pg');
+        await _tap(tester, find.widgetWithText(DbmsButton, 'Diagnósticos'));
+        await _settle(tester);
+        final card = find.ancestor(
+          of: find.textContaining('espera_ui'),
+          matching: find.byType(Card),
+        );
+        await _waitFor(tester, card);
+        await _tap(
+          tester,
+          find.descendant(of: card, matching: find.text('Cancelar consulta')),
+        );
+        await _tap(tester, find.widgetWithText(FilledButton, 'Confirmar'));
+        await _waitFor(
+          tester,
+          find.text('Se solicitó cancelar la consulta en ejecución'),
+        );
+        final outcome = await sleeping.timeout(const Duration(seconds: 15));
+        _log('UI diagnósticos | consulta cancelada: $outcome');
+        expect(outcome, isA<DatabaseException>());
+
+        // Botón «atrás» de Android.
+        await tester.binding.handlePopRoute();
+        await _settle(tester);
+        await _tap(tester, find.byKey(const ValueKey('navigation-2')));
+        await _settle(tester);
+        final editor = find.widgetWithText(TextField, 'Consulta SQL');
+        await _waitFor(tester, editor);
+        await tester.enterText(
+          editor,
+          'SELECT n FROM generate_series(1, 120) AS n',
+        );
+        await _settle(tester);
+        await _tap(tester, find.widgetWithText(DbmsButton, 'Ejecutar'));
+        await _waitFor(tester, find.text('Exportar todo el resultado'));
+        // El pie queda bajo la tabla: se desplaza la lista de resultados, no el
+        // editor que conserva la pila de paneles.
+        Future<void> footer(Finder target) async {
+          final results = find
+              .descendant(
+                of: find.byKey(const PageStorageKey<String>('query-results')),
+                matching: find.byType(Scrollable),
+              )
+              .first;
+          await tester.scrollUntilVisible(target, 300, scrollable: results);
+          await _settle(tester);
+        }
+
+        await footer(find.text('Filas 1–50 · Página 1'));
+        for (final expected in [
+          'Filas 51–100 · Página 2',
+          'Filas 101–120 · Página 3',
+        ]) {
+          await footer(find.text('Siguiente página'));
+          await tester.tap(find.text('Siguiente página'));
+          await tester.pump(const Duration(seconds: 1));
+          await footer(find.text(expected));
+        }
+        expect(find.text('Siguiente página'), findsNothing);
+        await footer(find.text('Página anterior'));
+        await tester.tap(find.text('Página anterior'));
+        await tester.pump(const Duration(seconds: 1));
+        await footer(find.text('Filas 51–100 · Página 2'));
+        _log('UI consola | páginas 1, 3 y 2 recorridas');
+      } finally {
+        await gateway.call('deleteConnection', {'id': id});
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 
   testWidgets('precarga: las conexiones guardadas consultan su base', (
     tester,

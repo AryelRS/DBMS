@@ -2,7 +2,8 @@
 """Bases desechables para probar en el teléfono la manipulación de datos.
 
 Levanta PostgreSQL 16 y MySQL 8.4 (y, opcionalmente, MariaDB 11.4) en
-Docker, con datos en tmpfs y
+Docker, con datos en tmpfs, el usuario `dbms_app` (con permisos para ver
+sesiones y bloqueos) y `dbms_lectura` (solo lectura, sin esos permisos), y
 contraseñas aleatorias que solo existen en `$XDG_RUNTIME_DIR` (0600) mientras
 los contenedores viven. Los puertos se publican en 127.0.0.1 del equipo y
 `adb reverse` los expone como 127.0.0.1 del teléfono, sin abrirlos a la red.
@@ -138,6 +139,27 @@ def _run(*command: str, data: bytes | None = None, check: bool = True) -> subpro
     return result
 
 
+LIMITED_USER = "dbms_lectura"
+PG_LIMITED_GRANTS = f"""
+GRANT USAGE ON SCHEMA ventas, public TO {LIMITED_USER};
+GRANT SELECT ON ALL TABLES IN SCHEMA ventas, public TO {LIMITED_USER};
+"""
+
+
+def _grant(container: str, client: str, root_env: str, limited_password: str, extra: str) -> None:
+    """Privilegios de monitorización para dbms_app y un usuario que solo lee.
+
+    Se ejecuta como root con la contraseña que el propio contenedor guarda en su
+    entorno: no sale del contenedor. El SQL, con la contraseña del usuario de
+    lectura, viaja por la entrada estándar y no aparece en la lista de procesos.
+    """
+    sql = (extra
+           + f"CREATE USER '{LIMITED_USER}'@'%' IDENTIFIED BY '{limited_password}';\n"
+           + f"GRANT SELECT ON dbms_datos.* TO '{LIMITED_USER}'@'%';\n")
+    _run("docker", "exec", "-i", container, "sh", "-c",
+         f'MYSQL_PWD="${root_env}" exec {client} -u root', data=sql.encode())
+
+
 def _write_state(state: dict) -> None:
     fd = os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
@@ -160,12 +182,12 @@ def _wait(check: list[str], label: str) -> None:
 
 def command_start(args) -> None:
     command_stop(None, quiet=True)
-    state = {
-        "pg": {"password": secrets.token_urlsafe(18), "port": PG["port"]},
-        "mysql": {"password": secrets.token_urlsafe(18), "port": MYSQL["port"]},
-    }
+    def credentials(port: int) -> dict:
+        return {"password": secrets.token_urlsafe(18), "limited": secrets.token_urlsafe(18), "port": port}
+
+    state = {"pg": credentials(PG["port"]), "mysql": credentials(MYSQL["port"])}
     if args.mariadb:
-        state["maria"] = {"password": secrets.token_urlsafe(18), "port": MARIA["port"]}
+        state["maria"] = credentials(MARIA["port"])
     _write_state(state)
     _run(
         "docker", "run", "-d", "--rm", "--name", PG["name"], "--memory", "384m",
@@ -174,12 +196,13 @@ def command_start(args) -> None:
         "-e", f"POSTGRES_PASSWORD={state['pg']['password']}", PG["image"],
     )
     _run(
-        "docker", "run", "-d", "--rm", "--name", MYSQL["name"], "--memory", "768m",
+        "docker", "run", "-d", "--rm", "--name", MYSQL["name"], "--memory", "1g",
         "--tmpfs", "/var/lib/mysql", "-p", f"127.0.0.1:{MYSQL['port']}:3306",
         "-e", f"MYSQL_ROOT_PASSWORD={secrets.token_urlsafe(18)}",
         "-e", "MYSQL_DATABASE=dbms_datos", "-e", "MYSQL_USER=dbms_app",
         "-e", f"MYSQL_PASSWORD={state['mysql']['password']}", MYSQL["image"],
-        "--innodb-buffer-pool-size=64M", "--performance-schema=OFF",
+        # performance_schema activo, como en un servidor real: sin él no se ven bloqueos.
+        "--innodb-buffer-pool-size=64M",
         "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci",
     )
     if args.mariadb:
@@ -198,6 +221,11 @@ def command_start(args) -> None:
     _wait(["docker", "exec", PG["name"], "pg_isready", "-U", "dbms_app", "-d", "dbms_datos", "-h", "127.0.0.1"], "PostgreSQL")
     _run("docker", "exec", "-i", PG["name"], "psql", "-v", "ON_ERROR_STOP=1", "-q",
          "-U", "dbms_app", "-d", "dbms_datos", data=PG_SEED.encode())
+    # dbms_app es superusuario; dbms_lectura solo lee, para probar la falta de permisos.
+    _run("docker", "exec", "-i", PG["name"], "psql", "-v", "ON_ERROR_STOP=1", "-q",
+         "-U", "dbms_app", "-d", "dbms_datos",
+         data=(f"CREATE ROLE {LIMITED_USER} LOGIN PASSWORD '{state['pg']['limited']}';\n"
+               + PG_LIMITED_GRANTS).encode())
     # La imagen de MySQL arranca un servidor temporal sin red antes del definitivo:
     # se espera a que el usuario de la aplicación pueda consultar por TCP.
     mysql_ready = ["docker", "exec", "-e", f"MYSQL_PWD={state['mysql']['password']}", MYSQL["name"],
@@ -207,14 +235,19 @@ def command_start(args) -> None:
     _run("docker", "exec", "-i", "-e", f"MYSQL_PWD={state['mysql']['password']}", MYSQL["name"],
          "mysql", "--default-character-set=utf8mb4", "-h", "127.0.0.1", "-u", "dbms_app", "dbms_datos",
          data=MYSQL_SEED.encode())
+    _grant(MYSQL["name"], "mysql", "MYSQL_ROOT_PASSWORD", state["mysql"]["limited"],
+           "GRANT PROCESS ON *.* TO 'dbms_app'@'%';\n"
+           "GRANT SELECT ON performance_schema.* TO 'dbms_app'@'%';\n")
     engines = [f"PostgreSQL 16 en 127.0.0.1:{PG['port']}", f"MySQL 8.4 en 127.0.0.1:{MYSQL['port']}"]
     if args.mariadb:
         _wait(["docker", "exec", MARIA["name"], "healthcheck.sh", "--connect", "--innodb_initialized"], "MariaDB")
         _run("docker", "exec", "-i", "-e", f"MYSQL_PWD={state['maria']['password']}", MARIA["name"],
              "mariadb", "--default-character-set=utf8mb4", "-u", "dbms_app", "dbms_datos",
              data=MYSQL_SEED.encode())
+        _grant(MARIA["name"], "mariadb", "MARIADB_ROOT_PASSWORD", state["maria"]["limited"],
+               "GRANT PROCESS ON *.* TO 'dbms_app'@'%';\n")
         engines.append(f"MariaDB 11.4 en 127.0.0.1:{MARIA['port']}")
-    print(", ".join(engines) + " (base dbms_datos, usuario dbms_app).")
+    print(", ".join(engines) + f" (base dbms_datos, usuarios dbms_app y {LIMITED_USER}).")
     print(f"Contraseñas aleatorias en {STATE} (0600); desaparecen con «detener».")
 
 
@@ -297,7 +330,8 @@ def command_run(args) -> None:
     state = _load_state()
     config = {
         motor: {"host": "127.0.0.1", "puerto": value["port"], "base": "dbms_datos",
-                "usuario": "dbms_app", "contrasena": value["password"]}
+                "usuario": "dbms_app", "contrasena": value["password"],
+                "usuario_limitado": LIMITED_USER, "contrasena_limitada": value.get("limited", "")}
         for motor, value in state.items()
     }
     _reverse(args.device, state)
