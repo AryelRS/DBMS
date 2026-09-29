@@ -38,8 +38,19 @@ Json _loadConfig() {
 // ignore: avoid_print
 void _log(String line) => print('DBMS-DATOS $line');
 
-/// PostgreSQL y MySQL son obligatorios; MariaDB solo si se inició.
-const _engines = {'pg': 'postgres', 'mysql': 'mysql', 'maria': 'mysql'};
+/// PostgreSQL y MySQL son obligatorios; MariaDB y SQL Server, solo si se iniciaron.
+const _engines = {
+  'pg': 'postgres',
+  'mysql': 'mysql',
+  'maria': 'mysql',
+  'mssql': 'sqlserver',
+};
+
+/// SQL Server aún no tiene diseñador visual de tablas.
+final _designerEngines = [
+  for (final motor in _engines.keys)
+    if (_engines[motor] != 'sqlserver') motor,
+];
 
 Json _connection(
   String motor, {
@@ -76,8 +87,55 @@ Future<String> _save(DatabaseGateway gateway, Json connection) async =>
 String _id() => DateTime.now().microsecondsSinceEpoch.toString();
 
 /// Nombre calificado del objeto de prueba en cada motor.
-String _table(String motor, String name) =>
-    motor == 'pg' ? 'ventas."$name"' : '`$name`';
+String _table(String motor, String name) => switch (_engines[motor]) {
+  'postgres' => 'ventas."$name"',
+  'sqlserver' => 'ventas.[$name]',
+  _ => '`$name`',
+};
+
+/// Identificador delimitado según el motor.
+String _quoted(String motor, String name) => switch (_engines[motor]) {
+  'postgres' => '"$name"',
+  'sqlserver' => '[$name]',
+  _ => '`$name`',
+};
+
+/// Esquema de los datos de prueba; MySQL/MariaDB no tienen esquemas propios.
+String _schema(String motor) => _engines[motor] == 'mysql' ? '' : 'ventas';
+
+/// Clave de «Productos Especiales» que contiene el delimitador del motor.
+String _specialKey(String motor) => switch (_engines[motor]) {
+  'postgres' => 'A"1',
+  'sqlserver' => 'A]1',
+  _ => 'A`1',
+};
+
+/// Lectura que tarda varios segundos. SQL Server no tiene una función de
+/// espera de solo lectura (WAITFOR no es una consulta): cruza catálogos.
+String _slowRead(String motor, int seconds) => switch (_engines[motor]) {
+  'postgres' => 'SELECT pg_sleep($seconds)',
+  // Sin el filtro, SQL Server cuenta el producto cartesiano sin recorrerlo.
+  'sqlserver' =>
+    'SELECT COUNT_BIG(*) FROM sys.all_objects a '
+        'CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c '
+        'WHERE a.object_id ^ b.object_id ^ c.object_id = 7',
+  _ => 'SELECT SLEEP($seconds)',
+};
+
+/// Texto que identifica [_slowRead] en la lista de sesiones.
+String _slowMark(String motor) => switch (_engines[motor]) {
+  'postgres' => 'pg_sleep',
+  'sqlserver' => 'all_objects',
+  _ => 'SLEEP',
+};
+
+/// Pausa dentro de una transacción de escritura.
+String _pause(String motor, int seconds) => _engines[motor] == 'sqlserver'
+    ? "WAITFOR DELAY '00:00:${'$seconds'.padLeft(2, '0')}'"
+    : _slowRead(motor, seconds);
+
+String _pauseMark(String motor) =>
+    _engines[motor] == 'sqlserver' ? 'WAITFOR' : _slowMark(motor);
 
 Future<Json> _query(
   DatabaseGateway gateway,
@@ -313,7 +371,7 @@ void main() {
         final gateway = NativeDatabaseGateway();
         final id = await _save(gateway, _connection(motor));
         final type = _engines[motor]!;
-        final schema = motor == 'pg' ? 'ventas' : '';
+        final schema = _schema(motor);
         try {
           final columns = jsonList(
             await gateway.call('metadata', {
@@ -448,7 +506,7 @@ void main() {
               ColumnFilter(
                 column: 'Código',
                 operator: 'eq',
-                value: motor == 'pg' ? 'A"1' : 'A`1',
+                value: _specialKey(motor),
               ),
             ],
             offset: 0,
@@ -529,6 +587,9 @@ void main() {
             generate,
           ]);
           expect(created['failedIndex'], -1, reason: jsonEncode(created));
+          // El límite de filas de la página no debe recortar una escritura
+          // (en SQL Server, setMaxRows se traduce en SET ROWCOUNT).
+          expect(jsonList(created['results'])[3]['affected_rows'], 2500);
 
           final csv = await export('csv');
           _log('EXPORTACIÓN csv | $motor | ${jsonEncode(csv)}');
@@ -652,7 +713,7 @@ void main() {
     );
   }
 
-  for (final motor in _engines.keys) {
+  for (final motor in _designerEngines) {
     testWidgets(
       '$motor: diseñador de tablas con CREATE y ALTER reales',
       (tester) async {
@@ -662,7 +723,7 @@ void main() {
         final gateway = NativeDatabaseGateway();
         final id = await _save(gateway, _connection(motor));
         final type = _engines[motor]!;
-        final schema = motor == 'pg' ? 'ventas' : '';
+        final schema = _schema(motor);
         const table = 'Diseño Prueba';
         const renamed = 'diseño_renombrada';
         Future<List<Json>> meta(String kind, [String name = '']) async =>
@@ -931,7 +992,7 @@ void main() {
     );
   }
 
-  for (final motor in _engines.keys) {
+  for (final motor in _designerEngines) {
     testWidgets(
       '$motor: modificar columnas y claves foráneas compuestas',
       (tester) async {
@@ -941,7 +1002,7 @@ void main() {
         final gateway = NativeDatabaseGateway();
         final id = await _save(gateway, _connection(motor));
         final type = _engines[motor]!;
-        final schema = motor == 'pg' ? 'ventas' : '';
+        final schema = _schema(motor);
         final padre = _table(motor, 'mod_padre');
         final hija = _table(motor, 'mod_hija');
         Future<List<Json>> meta(String kind, String table) async => jsonList(
@@ -1170,7 +1231,7 @@ void main() {
         final name = 'Diseñador $motor';
         final id = await _save(gateway, _connection(motor, name: name));
         final type = _engines[motor]!;
-        final schema = motor == 'pg' ? 'ventas' : '';
+        final schema = _schema(motor);
         const table = 'desde_ui';
         final drop = buildDropTableStatement(
           type: type,
@@ -1333,10 +1394,7 @@ void main() {
           ),
         );
         final table = _table(motor, 'diag_bloqueo');
-        final sleepWord = motor == 'pg' ? 'pg_sleep' : 'SLEEP';
-        final sleep = motor == 'pg'
-            ? 'SELECT pg_sleep(20)'
-            : 'SELECT SLEEP(20)';
+        final sqlServer = _engines[motor] == 'sqlserver';
         Future<List<Json>> diag(String connection, String action) async =>
             jsonList(
               await gateway.call('diagnostics', {
@@ -1385,7 +1443,7 @@ void main() {
               'connectionId': id,
               'database': 'dbms_datos',
               'schema': '',
-              'sql': sleep,
+              'sql': _slowRead(motor, 20),
               'readOnly': true,
               'offset': 0,
               'pageSize': 10,
@@ -1397,16 +1455,23 @@ void main() {
                 .where(
                   (item) =>
                       isActiveDatabaseSession(item) &&
-                      '${item['query']}'.contains(sleepWord),
+                      '${item['query']}'.contains(_slowMark(motor)),
                 )
                 .firstOrNull,
-            'sesión con $sleepWord',
+            'sesión con ${_slowMark(motor)}',
           );
           _log('SESIÓN | $motor | ${jsonEncode(session)}');
           expect(isActiveDatabaseSession(session), isTrue);
+          if (sqlServer) {
+            // SQL Server no cancela solo la consulta de otra sesión: se termina.
+            final unsupported = await rejection(
+              interrupt(id, 'cancel', '${session['sessionId']}'),
+            );
+            expect(unsupported, contains('utiliza terminar sesión'));
+          }
           final cancelled = await interrupt(
             id,
-            'cancel',
+            sqlServer ? 'terminate' : 'cancel',
             '${session['sessionId']}',
           );
           expect(cancelled['ok'], isTrue);
@@ -1424,7 +1489,7 @@ void main() {
           final holder = settle(
             _script(gateway, id, [
               'UPDATE $table SET n = 1 WHERE id = 1',
-              sleep,
+              _pause(motor, 20),
             ], transaction: true),
           );
           await _until(
@@ -1432,7 +1497,7 @@ void main() {
                 .where(
                   (item) =>
                       isActiveDatabaseSession(item) &&
-                      '${item['query']}'.contains(sleepWord),
+                      '${item['query']}'.contains(_pauseMark(motor)),
                 )
                 .firstOrNull,
             'transacción retenedora',
@@ -1453,7 +1518,8 @@ void main() {
           final blocking = '${lock['blockingSessionId']}';
 
           // 3. Sin permisos y en solo lectura, nada se interrumpe.
-          if (motor != 'pg') {
+          // En SQL Server, sin VIEW SERVER STATE solo se ve la propia sesión.
+          if (_engines[motor] == 'mysql') {
             final hidden = await rejection(diag(limitedId, 'locks'));
             _log('SIN PERMISO bloqueos | $motor | $hidden');
             expect(hidden, contains('no puede ver los bloqueos'));
@@ -1491,12 +1557,18 @@ void main() {
 
           // 5. Una conexión ociosa del grupo terminada por el servidor no rompe
           // la consulta siguiente: el grupo la valida antes de prestarla.
-          final pidSql = motor == 'pg'
-              ? 'SELECT pg_backend_pid()'
-              : 'SELECT CONNECTION_ID()';
+          // SQL Server reutiliza enseguida el número de sesión: se añade la hora
+          // de inicio para distinguir la conexión nueva.
+          final pidSql = switch (_engines[motor]) {
+            'postgres' => 'SELECT pg_backend_pid()',
+            'sqlserver' =>
+              "SELECT CONCAT(@@SPID, '@', CONVERT(varchar(33), login_time, 126)) "
+                  'FROM sys.dm_exec_sessions WHERE session_id = @@SPID',
+            _ => 'SELECT CONNECTION_ID()',
+          };
           final pooled =
               '${((await _query(gateway, id, pidSql))['rows'] as List)[0][0]}';
-          await interrupt(id, 'terminate', pooled);
+          await interrupt(id, 'terminate', pooled.split('@').first);
           await Future<void>.delayed(const Duration(milliseconds: 1500));
           final fresh =
               '${((await _query(gateway, id, pidSql))['rows'] as List)[0][0]}';
@@ -1638,7 +1710,7 @@ void main() {
     }
   });
 
-  for (final motor in ['pg', 'mysql']) {
+  for (final motor in ['pg', 'mysql', 'mssql']) {
     testWidgets(
       '$motor: restricciones violadas se explican en español',
       (tester) async {
@@ -1652,7 +1724,7 @@ void main() {
             await gateway.call('tableTransaction', {
               'connectionId': id,
               'database': 'dbms_datos',
-              'schema': motor == 'pg' ? 'ventas' : '',
+              'schema': _schema(motor),
               'table': 'lineas',
               'changes': [change],
               'confirmedWrite': true,
@@ -1984,7 +2056,7 @@ void main() {
         final gateway = NativeDatabaseGateway();
         final id = await _save(gateway, _connection(motor));
         try {
-          final schema = motor == 'pg' ? 'ventas' : '';
+          final schema = _schema(motor);
           Future<List<Json>> meta(String kind, [String table = '']) async =>
               jsonList(
                 await gateway.call('metadata', {
@@ -2040,12 +2112,14 @@ void main() {
         final id = await _save(gateway, _connection(motor));
         try {
           final clientes = _table(motor, 'clientes');
-          final nota = motor == 'pg' ? 'CAST("nota" AS TEXT)' : '`nota`';
+          final nota = motor == 'pg'
+              ? 'CAST("nota" AS TEXT)'
+              : _quoted(motor, 'nota');
           // `%` y `_` del valor se escapan: solo «100%_seguro» coincide.
           final like = await _query(
             gateway,
             id,
-            'SELECT ${motor == 'pg' ? '"id"' : '`id`'} FROM $clientes '
+            'SELECT ${_quoted(motor, 'id')} FROM $clientes '
             "WHERE $nota LIKE ? ESCAPE '!'",
             parameters: ['100!%!_%'],
           );
@@ -2056,7 +2130,7 @@ void main() {
             gateway,
             id,
             'SELECT COUNT(*) FROM $clientes WHERE '
-            '${motor == 'pg' ? '"saldo"' : '`saldo`'} > ?',
+            '${_quoted(motor, 'saldo')} > ?',
             parameters: [600],
           );
           expect(_count(numeric), 3);
@@ -2064,15 +2138,15 @@ void main() {
             gateway,
             id,
             'SELECT COUNT(*) FROM $clientes WHERE '
-            '${motor == 'pg' ? '"nota"' : '`nota`'} IS NULL',
+            '${_quoted(motor, 'nota')} IS NULL',
           );
           expect(_count(nulls), 12);
           final special = await _query(
             gateway,
             id,
             'SELECT * FROM ${_table(motor, 'Productos Especiales')} '
-            'WHERE ${motor == 'pg' ? '"Código"' : '`Código`'} = ?',
-            parameters: [motor == 'pg' ? 'A"1' : 'A`1'],
+            'WHERE ${_quoted(motor, 'Código')} = ?',
+            parameters: [_specialKey(motor)],
           );
           expect((special['rows'] as List).length, 1);
           if (motor == 'pg') {
@@ -2196,6 +2270,13 @@ void main() {
             ], readOnly: true),
           );
           _log('RECHAZO lectura | $motor | $readOnlyWrite');
+          // SELECT ... INTO crea una tabla: también es escritura.
+          final selectInto = await rejected(
+            _script(gateway, id, [
+              'SELECT * INTO ${_table(motor, 'copia_prueba')} FROM $table',
+            ], readOnly: true),
+          );
+          _log('RECHAZO SELECT INTO | $motor | $selectInto');
           final connectionReadOnly = await rejected(
             _script(gateway, readOnlyId, ['DELETE FROM $table']),
           );
@@ -2221,10 +2302,7 @@ void main() {
           final pending = _script(
             gateway,
             id,
-            [
-              motor == 'pg' ? 'SELECT pg_sleep(20)' : 'SELECT SLEEP(20)',
-              'SELECT 1',
-            ],
+            [_slowRead(motor, 20), 'SELECT 1'],
             readOnly: true,
             executionId: executionId,
           );
@@ -2262,7 +2340,7 @@ void main() {
         }
         final gateway = NativeDatabaseGateway();
         final id = await _save(gateway, _connection(motor));
-        final schema = motor == 'pg' ? 'ventas' : '';
+        final schema = _schema(motor);
         Future<Json> commit(String table, List<Json> changes) async => jsonMap(
           await gateway.call('tableTransaction', {
             'connectionId': id,
@@ -2275,7 +2353,7 @@ void main() {
           }),
         );
         final clientes = _table(motor, 'clientes');
-        final key = motor == 'pg' ? '"email"' : '`email`';
+        final key = _quoted(motor, 'email');
         try {
           final inserted = await commit('clientes', [
             {
@@ -2357,7 +2435,7 @@ void main() {
             {
               'kind': 'update',
               'values': {'Precio Unitario': '9.99'},
-              'primaryKey': {'Código': motor == 'pg' ? 'A"1' : 'A`1'},
+              'primaryKey': {'Código': _specialKey(motor)},
             },
           ]);
           expect(special['affectedRows'], 1);

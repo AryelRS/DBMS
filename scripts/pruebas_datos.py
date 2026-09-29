@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bases desechables para probar en el teléfono la manipulación de datos.
 
-Levanta PostgreSQL 16 y MySQL 8.4 (y, opcionalmente, MariaDB 11.4) en
+Levanta PostgreSQL 16 y MySQL 8.4 (y, opcionalmente, MariaDB 11.4 y SQL Server 2022) en
 Docker, con datos en tmpfs, el usuario `dbms_app` (con permisos para ver
 sesiones y bloqueos) y `dbms_lectura` (solo lectura, sin esos permisos), y
 contraseñas aleatorias que solo existen en `$XDG_RUNTIME_DIR` (0600) mientras
@@ -19,10 +19,10 @@ al arrancar (solo si es depurable), borra el archivo y cifra las contraseñas co
 Android Keystore; si ya existen con ese nombre, las actualiza.
 
 Uso:
-  scripts/pruebas_datos.py iniciar [--mariadb]      # crea contenedores y datos
+  scripts/pruebas_datos.py iniciar [--mariadb] [--sqlserver]  # crea contenedores y datos
   scripts/pruebas_datos.py ejecutar -d <id> [--sin-reinstalar] [-- args de flutter test]
   scripts/pruebas_datos.py precargar -d <id> [--reinstalar]  # solo instala y precarga
-  scripts/pruebas_datos.py sql pg|mysql|maria       # consola en el contenedor
+  scripts/pruebas_datos.py sql pg|mysql|maria|mssql # consola en el contenedor
   scripts/pruebas_datos.py detener                 # elimina contenedores, estado y adb reverse
 """
 import argparse
@@ -37,14 +37,17 @@ from pathlib import Path
 APP = "dev.aryel.dbms"
 DEVICE_FILE = "files/prueba_datos.json"
 SEED_FILE = "files/conexiones_precargadas.json"
-SEED_NAMES = {"pg": "Pruebas PostgreSQL", "mysql": "Pruebas MySQL", "maria": "Pruebas MariaDB"}
-ENGINE_TYPES = {"pg": "postgres", "mysql": "mysql", "maria": "mysql"}
+SEED_NAMES = {"pg": "Pruebas PostgreSQL", "mysql": "Pruebas MySQL", "maria": "Pruebas MariaDB",
+              "mssql": "Pruebas SQL Server"}
+ENGINE_TYPES = {"pg": "postgres", "mysql": "mysql", "maria": "mysql", "mssql": "sqlserver"}
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
 STATE = RUNTIME / "dbms-pruebas-datos.json"
 PG = {"name": "dbms-prueba-pg", "image": "postgres:16", "port": 55432}
 MYSQL = {"name": "dbms-prueba-mysql", "image": "mysql:8.4", "port": 53307}
 MARIA = {"name": "dbms-prueba-maria", "image": "mariadb:11.4", "port": 53306}
+MSSQL = {"name": "dbms-prueba-mssql", "image": "mcr.microsoft.com/mssql/server:2022-latest", "port": 51433}
+SQLCMD = "/opt/mssql-tools18/bin/sqlcmd"
 
 PG_SEED = """
 CREATE SCHEMA ventas;
@@ -88,6 +91,56 @@ INSERT INTO ventas."Productos Especiales" VALUES ('A"1', 1.50), ('B;2', 2.25);
 CREATE VIEW ventas.clientes_activos AS SELECT id, nombre FROM ventas.clientes WHERE activo;
 CREATE TABLE public.notas (id int PRIMARY KEY, texto text);
 INSERT INTO public.notas VALUES (1, 'esquema public');
+"""
+
+# Mismos objetos en SQL Server 2022; «dbo» hace el papel de «public». El
+# código con corchete prueba la delimitación [ ] del motor.
+MSSQL_SEED = """
+CREATE SCHEMA ventas;
+GO
+CREATE TABLE ventas.clientes (
+  id bigint IDENTITY(1,1) PRIMARY KEY,
+  nombre nvarchar(80) NOT NULL,
+  email nvarchar(120) UNIQUE,
+  activo bit NOT NULL DEFAULT 1,
+  saldo decimal(12,2) DEFAULT 0,
+  alta date DEFAULT '2026-01-01',
+  ficha nvarchar(max),
+  nota nvarchar(max)
+);
+WITH s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 60)
+INSERT INTO ventas.clientes (nombre, email, activo, saldo, alta, ficha, nota)
+SELECT CONCAT(N'Cliente ', RIGHT('000' + CAST(n AS varchar(3)), 3)), CONCAT('c', n, '@ejemplo.test'),
+       CASE WHEN n % 3 <> 0 THEN 1 ELSE 0 END, n * 10.5, DATEADD(day, n, '2026-01-01'),
+       CONCAT('{"n": ', n, '}'),
+       CASE WHEN n % 5 = 0 THEN NULL WHEN n = 7 THEN N'100%_seguro' ELSE CONCAT(N'nota ', n) END
+FROM s;
+CREATE TABLE ventas.pedidos (
+  id int IDENTITY(1,1) PRIMARY KEY,
+  cliente_id bigint NOT NULL CONSTRAINT pedidos_cliente_fk REFERENCES ventas.clientes(id),
+  total decimal(10,2) NOT NULL,
+  creado datetime2 NOT NULL DEFAULT '2026-02-01T10:00:00'
+);
+CREATE INDEX pedidos_cliente_idx ON ventas.pedidos (cliente_id);
+WITH s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 10)
+INSERT INTO ventas.pedidos (cliente_id, total) SELECT n, n * 3 FROM s;
+CREATE TABLE ventas.lineas (
+  pedido_id int NOT NULL CONSTRAINT lineas_pedido_fk REFERENCES ventas.pedidos(id) ON DELETE CASCADE,
+  linea int NOT NULL,
+  producto nvarchar(80) NOT NULL,
+  PRIMARY KEY (pedido_id, linea)
+);
+INSERT INTO ventas.lineas VALUES (1, 1, N'Lápiz'), (1, 2, N'Goma'), (2, 1, N'Cuaderno');
+CREATE TABLE ventas.registro (momento datetime2, texto nvarchar(max));
+INSERT INTO ventas.registro VALUES ('2026-03-01T00:00:00', N'sin clave primaria');
+CREATE TABLE ventas.[Productos Especiales] ([Código] nvarchar(20) PRIMARY KEY, [Precio Unitario] decimal(8,2));
+INSERT INTO ventas.[Productos Especiales] VALUES (N'A]1', 1.50), (N'B;2', 2.25);
+GO
+CREATE VIEW ventas.clientes_activos AS SELECT id, nombre FROM ventas.clientes WHERE activo = 1;
+GO
+CREATE TABLE dbo.notas (id int PRIMARY KEY, texto nvarchar(max));
+INSERT INTO dbo.notas VALUES (1, N'esquema dbo');
+GO
 """
 
 # Válido en MySQL 8.4 y MariaDB 11.4.
@@ -160,6 +213,42 @@ def _grant(container: str, client: str, root_env: str, limited_password: str, ex
          f'MYSQL_PWD="${root_env}" exec {client} -u root', data=sql.encode())
 
 
+def _sqlcmd(database: str, script: str) -> None:
+    """Ejecuta T-SQL como sa; la contraseña se toma del entorno del contenedor."""
+    _run("docker", "exec", "-i", MSSQL["name"], "sh", "-c",
+         f'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec {SQLCMD} -C -b -S localhost -U sa -d {database} -i /dev/stdin',
+         data=script.encode())
+
+
+def _start_sqlserver(credentials: dict) -> None:
+    # SQL Server exige 2 GB y una contraseña de sa compleja; la de sa no sale del contenedor.
+    _run(
+        "docker", "run", "-d", "--rm", "--name", MSSQL["name"], "--memory", "2g",
+        "-p", f"127.0.0.1:{MSSQL['port']}:1433", "-e", "ACCEPT_EULA=Y", "-e", "MSSQL_PID=Developer",
+        "-e", f"MSSQL_SA_PASSWORD={secrets.token_urlsafe(18)}Aa1!", MSSQL["image"],
+    )
+    ready = ["docker", "exec", MSSQL["name"], "sh", "-c",
+             f'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" {SQLCMD} -C -S localhost -U sa -Q "SELECT 1"']
+    _wait(ready, "SQL Server")
+    # dbms_app administra la base y puede ver y terminar sesiones; dbms_lectura solo lee.
+    _sqlcmd("master", f"""
+CREATE DATABASE dbms_datos;
+GO
+CREATE LOGIN dbms_app WITH PASSWORD = '{credentials["password"]}', CHECK_POLICY = OFF;
+CREATE LOGIN {LIMITED_USER} WITH PASSWORD = '{credentials["limited"]}', CHECK_POLICY = OFF;
+GRANT VIEW SERVER STATE TO dbms_app;
+GRANT ALTER ANY CONNECTION TO dbms_app;
+GO
+""")
+    _sqlcmd("dbms_datos", f"""
+CREATE USER dbms_app FOR LOGIN dbms_app;
+ALTER ROLE db_owner ADD MEMBER dbms_app;
+CREATE USER {LIMITED_USER} FOR LOGIN {LIMITED_USER};
+ALTER ROLE db_datareader ADD MEMBER {LIMITED_USER};
+GO
+""" + MSSQL_SEED)
+
+
 def _write_state(state: dict) -> None:
     fd = os.open(STATE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
@@ -188,6 +277,8 @@ def command_start(args) -> None:
     state = {"pg": credentials(PG["port"]), "mysql": credentials(MYSQL["port"])}
     if args.mariadb:
         state["maria"] = credentials(MARIA["port"])
+    if args.sqlserver:
+        state["mssql"] = credentials(MSSQL["port"])
     _write_state(state)
     _run(
         "docker", "run", "-d", "--rm", "--name", PG["name"], "--memory", "384m",
@@ -247,6 +338,9 @@ def command_start(args) -> None:
         _grant(MARIA["name"], "mariadb", "MARIADB_ROOT_PASSWORD", state["maria"]["limited"],
                "GRANT PROCESS ON *.* TO 'dbms_app'@'%';\n")
         engines.append(f"MariaDB 11.4 en 127.0.0.1:{MARIA['port']}")
+    if args.sqlserver:
+        _start_sqlserver(state["mssql"])
+        engines.append(f"SQL Server 2022 en 127.0.0.1:{MSSQL['port']}")
     print(", ".join(engines) + f" (base dbms_datos, usuarios dbms_app y {LIMITED_USER}).")
     print(f"Contraseñas aleatorias en {STATE} (0600); desaparecen con «detener».")
 
@@ -257,6 +351,9 @@ def command_sql(args) -> None:
         os.execvp("docker", ["docker", "exec", "-it", PG["name"], "psql", "-U", "dbms_app", "-d", "dbms_datos"])
     if args.motor not in state:
         sys.exit(f"El motor {args.motor} no está en marcha.")
+    if args.motor == "mssql":
+        os.execvp("docker", ["docker", "exec", "-it", "-e", f"SQLCMDPASSWORD={state['mssql']['password']}",
+                             MSSQL["name"], SQLCMD, "-C", "-S", "localhost", "-U", "dbms_app", "-d", "dbms_datos"])
     spec, client = (MYSQL, "mysql") if args.motor == "mysql" else (MARIA, "mariadb")
     os.execvp("docker", ["docker", "exec", "-it", "-e", f"MYSQL_PWD={state[args.motor]['password']}",
                          spec["name"], client, "--default-character-set=utf8mb4", "-u", "dbms_app", "dbms_datos"])
@@ -364,13 +461,13 @@ def command_preload(args) -> None:
 
 
 def command_stop(_args, quiet: bool = False) -> None:
-    for spec in (PG, MYSQL, MARIA):
+    for spec in (PG, MYSQL, MARIA, MSSQL):
         subprocess.run(["docker", "rm", "-f", spec["name"]], capture_output=True)
     # Solo los puertos de estas bases: otras sesiones pueden usar su propio adb reverse.
     listed = subprocess.run(["adb", "devices"], capture_output=True, text=True)
     for line in listed.stdout.splitlines()[1:]:
         if line.endswith("\tdevice"):
-            for spec in (PG, MYSQL, MARIA):
+            for spec in (PG, MYSQL, MARIA, MSSQL):
                 _adb(line.split("\t")[0], "reverse", "--remove", f"tcp:{spec['port']}")
     if STATE.exists():
         STATE.unlink()
@@ -383,10 +480,11 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("iniciar")
     start.add_argument("--mariadb", action="store_true", help="añade también MariaDB 11.4")
+    start.add_argument("--sqlserver", action="store_true", help="añade también SQL Server 2022 (2 GB de memoria)")
     start.set_defaults(func=command_start)
     commands.add_parser("detener").set_defaults(func=command_stop)
     sql = commands.add_parser("sql")
-    sql.add_argument("motor", choices=["pg", "mysql", "maria"])
+    sql.add_argument("motor", choices=["pg", "mysql", "maria", "mssql"])
     sql.set_defaults(func=command_sql)
     run = commands.add_parser("ejecutar")
     run.add_argument("-d", "--device", required=True, help="identificador de adb")
