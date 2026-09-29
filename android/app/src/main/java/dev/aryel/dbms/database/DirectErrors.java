@@ -65,6 +65,12 @@ final class DirectErrors {
             if ("23514".equals(state) || code == 3819) {
                 return "Un valor no cumple una restricción CHECK de la tabla.";
             }
+            // 42501 en PostgreSQL; en MySQL/MariaDB: tabla, columna, privilegio global,
+            // base de datos y KILL de una sesión ajena.
+            if ("42501".equals(state) || code == 1142 || code == 1143 || code == 1227
+                    || code == 1044 || code == 1095) {
+                return "Tu usuario no tiene permiso para esta operación en el servidor.";
+            }
         }
         return null;
     }

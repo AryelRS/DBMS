@@ -1,5 +1,6 @@
 /* Adaptado para DBMS Flutter el 24-09-2026 a partir de Mobile DB Manager.
- * Cambios: puente Flutter, mensajes en español y ajustes de seguridad/compatibilidad.
+ * Cambios: puente Flutter, mensajes en español, ajustes de seguridad/compatibilidad y
+ * explicación de bloqueos no visibles en MySQL/MariaDB.
  * Procedencia y licencia Apache-2.0: véanse NOTICE y LICENSE en la raíz.
  */
 package dev.aryel.dbms.database;
@@ -10,6 +11,7 @@ import org.json.JSONObject;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Locale;
 
@@ -32,8 +34,15 @@ final class DirectJdbcDiagnostics {
             if ("sessions".equals(kind)) {
                 sql = sessionsSql(type);
             } else if ("locks".equals(kind)) {
-                boolean mariaDb = "mysql".equals(type)
-                        && connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("mariadb");
+                boolean mariaDb = "mysql".equals(type) && connection.getMetaData()
+                        .getDatabaseProductVersion().toLowerCase(Locale.ROOT).contains("mariadb");
+                if ("mysql".equals(type) && !mariaDb && !performanceSchemaEnabled(connection)) {
+                    // Con performance_schema desactivado las tablas de bloqueos existen pero
+                    // siempre están vacías: una lista vacía engañaría.
+                    throw new IllegalArgumentException(
+                            "MySQL tiene performance_schema desactivado: no se pueden ver los bloqueos. "
+                                    + "Actívalo en la configuración del servidor.");
+                }
                 sql = locksSql(type, mariaDb);
             } else {
                 throw new IllegalArgumentException("Acción de diagnóstico no admitida: " + kind);
@@ -43,9 +52,29 @@ final class DirectJdbcDiagnostics {
                 statement.setMaxRows(MAX_SESSIONS);
                 try (ResultSet rows = statement.executeQuery(sql)) {
                     return "sessions".equals(kind) ? readSessions(rows) : readLocks(rows);
+                } catch (SQLException error) {
+                    if ("locks".equals(kind) && "mysql".equals(type) && isPrivilegeError(error)) {
+                        throw new IllegalArgumentException("Tu usuario no puede ver los bloqueos: MySQL exige "
+                                + "SELECT sobre performance_schema y MariaDB el privilegio PROCESS.\n"
+                                + "Detalle del servidor: " + error.getMessage());
+                    }
+                    throw error;
                 }
             }
         }
+    }
+
+    private static boolean performanceSchemaEnabled(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery("SELECT @@performance_schema")) {
+            return rows.next() && rows.getInt(1) != 0;
+        }
+    }
+
+    /** Falta de SELECT (1142), de un privilegio global como PROCESS (1227) o de acceso (1044). */
+    static boolean isPrivilegeError(SQLException error) {
+        int code = error.getErrorCode();
+        return code == 1142 || code == 1227 || code == 1044;
     }
 
     static BridgeObject interrupt(JSONObject config, String database, String action, String sessionId) throws Exception {
@@ -61,8 +90,7 @@ final class DirectJdbcDiagnostics {
         try (Connection connection = DirectJdbcConnectionFactory.open(config, database)) {
             boolean affected;
             if ("postgres".equals(type)) {
-                String function = "cancel".equals(action) ? "pg_cancel_backend" : "pg_terminate_backend";
-                try (PreparedStatement statement = connection.prepareStatement("SELECT " + function + "(?)")) {
+                try (PreparedStatement statement = connection.prepareStatement(postgresInterruptSql(action))) {
                     statement.setLong(1, numericSessionId);
                     statement.setQueryTimeout(Math.max(1, config.optInt("queryTimeoutSecs", 60)));
                     try (ResultSet rows = statement.executeQuery()) {
@@ -93,6 +121,12 @@ final class DirectJdbcDiagnostics {
                     .put("ok", true)
                     .put("message", "cancel".equals(action) ? "Se solicitó cancelar la consulta en ejecución" : "Se solicitó terminar la sesión de la base");
         }
+    }
+
+    /** Las funciones reciben el PID como {@code integer}: con un {@code bigint} no existen. */
+    static String postgresInterruptSql(String action) {
+        String function = "cancel".equals(action) ? "pg_cancel_backend" : "pg_terminate_backend";
+        return "SELECT " + function + "(CAST(? AS integer))";
     }
 
     static String sessionsSql(String type) {
@@ -215,7 +249,7 @@ final class DirectJdbcDiagnostics {
                     .put("client", text(rows, "client"))
                     .put("state", text(rows, "state"))
                     .put("command", text(rows, "command"))
-                    .put("query", text(rows, "query_text"))
+                    .put("query", query(rows, "query_text"))
                     .put("queryStartedAt", text(rows, "query_started_at"))
                     .put("transactionStartedAt", text(rows, "transaction_started_at"))
                     .put("durationMs", number(rows, "duration_ms"))
@@ -236,8 +270,8 @@ final class DirectJdbcDiagnostics {
                     .put("objectName", text(rows, "object_name"))
                     .put("waitType", text(rows, "wait_type"))
                     .put("durationMs", number(rows, "duration_ms"))
-                    .put("waitingQuery", text(rows, "waiting_query"))
-                    .put("blockingQuery", text(rows, "blocking_query")));
+                    .put("waitingQuery", query(rows, "waiting_query"))
+                    .put("blockingQuery", query(rows, "blocking_query")));
         }
         return result;
     }
@@ -245,6 +279,22 @@ final class DirectJdbcDiagnostics {
     private static String text(ResultSet rows, String column) throws Exception {
         String value = rows.getString(column);
         return value == null ? "" : value;
+    }
+
+    private static final java.util.regex.Pattern MARIADB_STATEMENT_OPTIONS =
+            java.util.regex.Pattern.compile("(?is)^SET STATEMENT .*? FOR\\s+");
+
+    /**
+     * MariaDB Connector/J envuelve cada sentencia con límites de tiempo y filas
+     * ({@code SET STATEMENT max_statement_time=60, SQL_SELECT_LIMIT=11 FOR ...}); en
+     * los diagnósticos interesa la sentencia de la persona.
+     */
+    static String withoutStatementOptions(String query) {
+        return MARIADB_STATEMENT_OPTIONS.matcher(query).replaceFirst("");
+    }
+
+    private static String query(ResultSet rows, String column) throws Exception {
+        return withoutStatementOptions(text(rows, column));
     }
 
     private static long number(ResultSet rows, String column) throws Exception {

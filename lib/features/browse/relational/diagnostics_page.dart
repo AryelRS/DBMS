@@ -273,6 +273,10 @@ class _DiagnosticsPageState extends State<DiagnosticsPage>
           const Text(
             'Los permisos del servidor pueden limitar los datos visibles. Se muestran hasta 200 registros por categoría.',
           ),
+          if (widget.connection['dbType'] == 'mysql')
+            const Text(
+              'En MySQL y MariaDB, sin el privilegio PROCESS solo se ven las sesiones de tu usuario.',
+            ),
           if (widget.connection['readOnly'] == true)
             const Text(
               'Conexión de solo lectura: acciones de sesión deshabilitadas.',

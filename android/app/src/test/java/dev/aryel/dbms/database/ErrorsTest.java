@@ -1,6 +1,7 @@
 package dev.aryel.dbms.database;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -40,5 +41,33 @@ public class ErrorsTest {
         SQLException syntax = new SQLException("syntax error at or near \"SELEC\"", "42601");
         assertNull(DirectErrors.constraintHint(syntax));
         assertEquals("syntax error at or near \"SELEC\"", DirectErrors.friendlyMessage(syntax));
+    }
+
+    @Test
+    public void missingPrivilegesAreExplainedForBothEngines() {
+        assertTrue(DirectErrors.friendlyMessage(new SQLException(
+                "must be a member of the role whose process is being terminated", "42501"))
+                .startsWith("Tu usuario no tiene permiso"));
+        for (int code : new int[]{1142, 1143, 1227, 1044, 1095}) {
+            assertTrue(DirectErrors.constraintHint(new SQLException("denied", "42000", code))
+                    .startsWith("Tu usuario no tiene permiso"));
+        }
+        assertTrue(DirectJdbcDiagnostics.isPrivilegeError(new SQLException("denied", "42000", 1142)));
+        assertTrue(DirectJdbcDiagnostics.isPrivilegeError(new SQLException("PROCESS", "42000", 1227)));
+        assertFalse(DirectJdbcDiagnostics.isPrivilegeError(new SQLException("syntax", "42000", 1064)));
+    }
+
+    @Test
+    public void postgresInterruptCastsThePidAndMariaDbOptionsAreHidden() {
+        assertEquals("SELECT pg_cancel_backend(CAST(? AS integer))",
+                DirectJdbcDiagnostics.postgresInterruptSql("cancel"));
+        assertEquals("SELECT pg_terminate_backend(CAST(? AS integer))",
+                DirectJdbcDiagnostics.postgresInterruptSql("terminate"));
+        assertEquals("SELECT SLEEP(20)", DirectJdbcDiagnostics.withoutStatementOptions(
+                "SET STATEMENT max_statement_time=60, SQL_SELECT_LIMIT=11 FOR SELECT SLEEP(20)"));
+        assertEquals("UPDATE t SET n = 2", DirectJdbcDiagnostics.withoutStatementOptions(
+                "set statement max_statement_time=60 for\nUPDATE t SET n = 2"));
+        assertEquals("SELECT 'SET STATEMENT x FOR y'", DirectJdbcDiagnostics.withoutStatementOptions(
+                "SELECT 'SET STATEMENT x FOR y'"));
     }
 }
